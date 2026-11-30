@@ -1,10 +1,34 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const {
   getArchiveCutoff,
   normalizeTypes,
+  runLogArchive,
   utcDatePath,
 } = await import('../cron_jobs/logArchiveService.js')
+
+describe('log archive host restriction', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it.each([undefined, 'LOCAL', 'vps'])('skips when HOST is %s before checking Azure or MongoDB', async (host) => {
+    vi.stubEnv('HOST', host)
+    vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', undefined)
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+
+    await expect(runLogArchive()).resolves.toEqual({ skipped: 'not-vps', results: [] })
+    expect(log).toHaveBeenCalledWith('Skipping log archival because HOST is not VPS.')
+  })
+
+  it('runs the existing configuration checks when HOST is VPS', async () => {
+    vi.stubEnv('HOST', 'VPS')
+    vi.stubEnv('AZURE_STORAGE_CONNECTION_STRING', undefined)
+
+    await expect(runLogArchive()).rejects.toThrow('Missing AZURE_STORAGE_CONNECTION_STRING or AZURE_CONTAINER')
+  })
+})
 
 describe('log archive UTC retention boundaries', () => {
   it('keeps October 25 and 26 when the job runs October 27 with two safe days', () => {

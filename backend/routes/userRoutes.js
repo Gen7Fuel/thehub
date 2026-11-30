@@ -7,6 +7,9 @@ const Role = require("../models/Role");
 const Permission = require("../models/Permission");
 const { getMergedPermissions, hydrateTreeValues, flattenHydratedTree } = require("../utils/mergePermissionObjects")
 const { logChange } = require('../middleware/changeLogger');
+const { requirePermission } = require('../utils/requirePermission');
+
+const manageSettings = requirePermission('settings');
 
 const userLabel = (user) => `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email;
 const mapToObject = (value) => value instanceof Map ? Object.fromEntries(value) : value;
@@ -169,7 +172,7 @@ router.get('/by-permission/:permId', async (req, res) => {
 
 // PUT route to set/clear a single permId override for a batch of users,
 // without touching any of their other permissions/overrides
-router.put('/by-permission/:permId', async (req, res) => {
+router.put('/by-permission/:permId', manageSettings, async (req, res) => {
   try {
     const permId = Number(req.params.permId);
     const { changes } = req.body;
@@ -334,7 +337,7 @@ router.get("/:userId", async (req, res) => {
 // });
 
 // Update a user role
-router.put("/:userId/role", async (req, res) => {
+router.put("/:userId/role", manageSettings, async (req, res) => {
   const { userId } = req.params;
   const { roleId } = req.body;
 
@@ -397,7 +400,7 @@ router.put("/:userId/site-access", async (req, res) => {
 
 
 // PUT route to update the 'access' attribute of a user by _id
-router.put("/:userId/permissions", async (req, res) => {
+router.put("/:userId/permissions", manageSettings, async (req, res) => {
   const { userId } = req.params;
   const { mergedPermissions, roleId } = req.body;
 
@@ -530,7 +533,7 @@ router.put("/:userId/permissions", async (req, res) => {
 // PATCH /api/users/:id/active 
 // handles users active and inactive status
 // PATCH /api/users/:id/active
-router.patch("/:id/active", async (req, res) => {
+router.patch("/:id/active", manageSettings, async (req, res) => {
   try {
     const { id } = req.params;
     const { is_active } = req.body;

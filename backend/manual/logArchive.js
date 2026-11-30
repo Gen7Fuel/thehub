@@ -1,7 +1,7 @@
 require('dotenv').config();
 const mongoose = require('mongoose');
 const connectDB = require('../config/db');
-const { runLogArchive } = require('../cron_jobs/logArchiveService');
+const { runLogArchive, shouldSkipLogArchive } = require('../cron_jobs/logArchiveService');
 
 function readOption(name) {
   const index = process.argv.indexOf(name);
@@ -28,6 +28,8 @@ function manualOptions() {
 }
 
 async function run() {
+  if (shouldSkipLogArchive()) return;
+
   let failed = false;
   try {
     const options = manualOptions();
