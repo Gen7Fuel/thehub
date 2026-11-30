@@ -6,6 +6,7 @@ const Role = require("../models/Role");
 
 const { auth } = require("../middleware/authMiddleware.js");
 const { logChange } = require('../middleware/changeLogger');
+const { requirePermission } = require('../utils/requirePermission');
 
 // Escape input for use in RegExp to avoid injection
 function escapeRegExp(str) {
@@ -401,7 +402,7 @@ router.post('/change-password-self', auth, async (req, res) => {
 });
 
 
-router.post('/reset-password', auth, async (req, res) => {
+router.post('/reset-password', auth, requirePermission('settings'), async (req, res) => {
   const { userId, newPassword } = req.body;
   if (!userId || !newPassword) return res.status(400).json({ error: 'Missing fields.' });
 

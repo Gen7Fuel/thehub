@@ -14,7 +14,7 @@ export const Route = createFileRoute('/_navbarLayout/settings')({
 /**
  * RouteComponent
  * Renders the Settings section with a sidebar for navigation.
- * The sidebar contains links to Pay Points, Users, and Permissions settings.
+ * The sidebar contains links to Settings pages.
  * The main area renders the selected settings page via <Outlet />.
  */
 function RouteComponent() {
@@ -101,9 +101,9 @@ function RouteComponent() {
               Maintenance
             </Link>
           )}
-          {access?.settings?.notification && (
-            <Link key='/settings/notification' className='p-2 w-full' to='/settings/notification' activeProps={activeProps}>
-              Notifications
+          {access?.settings?.hubLogs === true && (
+            <Link className='p-2 w-full' to='/settings/hub-logs' activeProps={activeProps}>
+              Hub Logs
             </Link>
           )}
           <div className='mt-4 pt-4 border-t border-gray-300 border-dashed w-full flex flex-col items-start'>

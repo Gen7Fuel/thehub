@@ -14,6 +14,17 @@ and durable business changes.
 - `actionlogs` is a legacy compatibility collection still used by Safesheets and
   Payables. It must remain until those writers have been migrated and verified.
 
+## Hub Logs in Settings
+
+Hub Logs reads the current MongoDB access and change collections. Date filters
+use UTC, and the request ID is available in both collections for correlation.
+Archived blobs can be viewed through a separate workflow when it is implemented.
+
+On an existing installation, use **Settings → Permissions** to add a leaf named
+`hubLogs` to the `settings` tree. Then grant it to the appropriate roles or users.
+For the Settings link in the main navigation, the existing `settings` permission
+is also required. The Hub Logs endpoint enforces `settings.hubLogs` independently.
+
 ## Planned ActionLog retirement
 
 1. Move remaining Safesheet and Payables access records to `AccessLog`.
@@ -43,9 +54,9 @@ to `LOG_ARCHIVE_TIER` (default `Cold`). The job verifies the uploaded data blob 
 writing the manifest and deleting only the exact MongoDB IDs included in that file.
 A failed upload or verification leaves MongoDB records untouched.
 
-The scheduled job always checks both collections. The manual runner allows a
-temporary safety-day override and collection selection without changing production
-configuration:
+The scheduled job and manual runner require `HOST=VPS`. The scheduled job checks
+both collections. The manual runner allows a temporary safety-day override and
+collection selection without changing production configuration:
 
 ```bash
 node manual/logArchive.js --type access --safe-days 2

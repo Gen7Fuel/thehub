@@ -4,7 +4,9 @@ const Permission = require("../models/Permission");
 const User = require('../models/User');
 const Role = require("../models/Role");
 const { initializePermissionMap } = require("../utils/permissionStore.js");
+const { requirePermission } = require('../utils/requirePermission');
 const { logChange } = require('../middleware/changeLogger');
+const manageSettings = requirePermission('settings');
 
 // For normalising permission names and structure
 // const normalizeStructure = (nodes = []) => {
@@ -142,7 +144,7 @@ router.get("/:id", async (req, res) => {
 //   }
 // });
 
-router.post("/", async (req, res) => {
+router.post("/", manageSettings, async (req, res) => {
   try {
     let { module_name, structure } = req.body;
 
@@ -230,7 +232,7 @@ router.post("/", async (req, res) => {
 
 
 // Delete permission by ID
-router.delete("/:id", async (req, res) => {
+router.delete("/:id", manageSettings, async (req, res) => {
   try {
     const deleted = await Permission.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ error: "Not found" });
@@ -281,7 +283,7 @@ router.delete("/:id", async (req, res) => {
 //     res.status(500).json({ error: "Failed to sync permissions" });
 //   }
 // });
-router.post("/sync", async (req, res) => {
+router.post("/sync", manageSettings, async (req, res) => {
   try {
     const permissions = await Permission.find().lean();
     const permissionNames = permissions.map((p) => p.name);
@@ -403,7 +405,7 @@ router.post("/sync", async (req, res) => {
 // });
 
 
-router.put("/:id", async (req, res) => {
+router.put("/:id", manageSettings, async (req, res) => {
   try {
     const { module_name, structure } = req.body;
 

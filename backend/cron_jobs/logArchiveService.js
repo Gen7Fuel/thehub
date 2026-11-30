@@ -283,7 +283,15 @@ async function archiveCollection({ type, threshold, safeDays, now, containerClie
   return { type, documentCount, cutoff, archived };
 }
 
+function shouldSkipLogArchive() {
+  if (process.env.HOST === 'VPS') return false;
+  console.log('Skipping log archival because HOST is not VPS.');
+  return true;
+}
+
 async function runLogArchive(options = {}) {
+  if (shouldSkipLogArchive()) return { skipped: 'not-vps', results: [] };
+
   const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
   const containerName = process.env.AZURE_CONTAINER;
   if (!connectionString || !containerName) {
@@ -330,5 +338,6 @@ module.exports = {
   getArchiveCutoff,
   normalizeTypes,
   runLogArchive,
+  shouldSkipLogArchive,
   utcDatePath,
 };

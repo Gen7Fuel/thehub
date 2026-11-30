@@ -6,6 +6,8 @@ const _ = require('lodash');
 const User = require('../models/User');
 const { hydrateTreeValues, flattenHydratedTree } = require("../utils/mergePermissionObjects")
 const { logChange } = require('../middleware/changeLogger');
+const { requirePermission } = require('../utils/requirePermission');
+const manageSettings = requirePermission('settings');
 
 // GET all roles
 // router.get("/", async (req, res) => {
@@ -149,7 +151,7 @@ router.get("/:id", async (req, res) => {
 //     res.status(500).json({ message: "Failed to create role" });
 //   }
 // });
-router.post("/", async (req, res) => {
+router.post("/", manageSettings, async (req, res) => {
   try {
     const { role_name, description, permissions } = req.body;
 
@@ -204,7 +206,7 @@ router.post("/", async (req, res) => {
 });
 
 // Update role and role permissions along with safely merging with user permission
-router.put("/:id", async (req, res) => {
+router.put("/:id", manageSettings, async (req, res) => {
   try {
     const { role_name, description, permissions, inStoreAccount } = req.body;
     const role = await Role.findById(req.params.id);
@@ -304,7 +306,7 @@ router.put("/:id", async (req, res) => {
 
 
 // Delete role
-router.delete("/:id", async (req, res) => {
+router.delete("/:id", manageSettings, async (req, res) => {
   try {
     const deleted = await Role.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ message: "Role not found" });
@@ -329,7 +331,7 @@ router.delete("/:id", async (req, res) => {
 });
 
 //Assign roles to users 
-router.put("/:id/assign-users", async (req, res) => {
+router.put("/:id/assign-users", manageSettings, async (req, res) => {
   const roleId = req.params.id;
   const { userIds } = req.body;
   try {
