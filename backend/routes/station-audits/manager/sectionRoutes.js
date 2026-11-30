@@ -438,7 +438,23 @@ router.put("/:sectionId", async (req, res) => {
       if (!adminDepartments.length) return res.status(409).json({ error: "An active admin department must be configured first" });
       const selectedIds = new Set(update.value.map((id) => id.toString()));
       for (const department of adminDepartments) {
-        if (!selectedIds.has(department._id.toString())) update.value.push(department._id);
+        const id = department._id.toString();
+        if (!selectedIds.has(id)) {
+          update.value.push(department._id);
+          selectedIds.add(id);
+        }
+      }
+      const removedDepartmentIds = (beforeSection.departments || []).filter(
+        (id) => !selectedIds.has(id.toString())
+      );
+      if (removedDepartmentIds.length && await StationAuditChecklist.exists({
+        section: beforeSection._id,
+        department: { $in: removedDepartmentIds },
+        active: true,
+      })) {
+        return res.status(409).json({
+          error: "A department you’re removing is still assigned to an active checklist in this section. Reassign the checklist before removing the department.",
+        });
       }
       const count = await StationAuditDepartment.countDocuments({
         _id: { $in: update.value },
