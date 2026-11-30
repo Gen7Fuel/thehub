@@ -127,6 +127,7 @@ app.use("/api/atm", atmRoutes);
 app.use("/api/cash-summary", cashSummaryRoutes);
 app.use("/api/kardpoll-transactions", kardpollTransactionsRoutes);
 app.use("/api/fleet", fleetRoutes);
+app.use("/api/gvm-cards", require("./routes/gvmCardSyncRoutes"));
 app.use("/api/fleet-customers", fleetCustomers);
 app.use("/api/ar-customers", arCustomerRoutes);
 app.use("/api/order-rec", orderRecRoutes);

@@ -10,6 +10,7 @@ const CRON_MODULES = [
   'syncStgLiveFuelPriceCron', 'syncDailyStgLiveFuelCron', 'fetchBullochShiftsCron',
   'autoSumitCashSummaryReportCron', 'postgresParquetExportCron', 'arCustomerSyncCron',
   'stationAuditVisitorReportCron', 'stationAuditUnreadIssueReminderCron',
+  'gvmCardSyncCron',
 ];
 async function startBackground(io, onFailure) {
   const { runsWorkers, runsSchedules } = require('./role');

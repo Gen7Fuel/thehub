@@ -1,10 +1,11 @@
 const express = require("express");
 const router = express.Router();
 const Fleet = require("../models/Fleet");
+const { requireFleetCardPermission } = require("../utils/requireFleetCardPermission");
 
 // GET / — list all fleet cards sorted by customerName ascending
-// RETIRED: Fleet administration UI was removed; PO uses only the two lookup routes retained below.
-if (false) router.get("/", async (req, res) => {
+// Used by Desk's Fleet Cards page.
+router.get("/", async (req, res) => {
   try {
     const cards = await Fleet.find().sort({ customerName: 1 });
     res.json(cards);
@@ -43,8 +44,7 @@ router.get("/verify/:cardNumber", async (req, res) => {
 });
 
 // POST / — create a new fleet card (returns full card object)
-// RETIRED: Fleet administration UI was removed.
-if (false) router.post("/", async (req, res) => {
+router.post("/", requireFleetCardPermission, async (req, res) => {
   const { fleetCardNumber, customerName, driverName, vehicleMakeModel, numberPlate, status, notes, site } = req.body;
 
   const trimmedCardNumber = (fleetCardNumber || '').trim();
@@ -65,10 +65,11 @@ if (false) router.post("/", async (req, res) => {
 });
 
 // PUT /:id — update a fleet card by Mongo _id
-// RETIRED: Fleet administration UI was removed.
-if (false) router.put("/:id", async (req, res) => {
+router.put("/:id", requireFleetCardPermission, async (req, res) => {
   const { fleetCardNumber, customerName, driverName, vehicleMakeModel, numberPlate, status, notes, site } = req.body;
-  const update = { customerName, driverName, vehicleMakeModel, numberPlate, status, notes, site };
+  // only the fields that were sent: an omitted field must not be cleared
+  const update = Object.fromEntries(Object.entries({ customerName, driverName, vehicleMakeModel, numberPlate, status, notes, site })
+    .filter(([, value]) => value !== undefined));
 
   if (fleetCardNumber !== undefined) {
     const trimmed = fleetCardNumber.trim();
@@ -90,8 +91,7 @@ if (false) router.put("/:id", async (req, res) => {
 });
 
 // DELETE /:id — delete a fleet card by Mongo _id
-// RETIRED: Fleet administration UI was removed.
-if (false) router.delete("/:id", async (req, res) => {
+router.delete("/:id", requireFleetCardPermission, async (req, res) => {
   try {
     const card = await Fleet.findByIdAndDelete(req.params.id);
     if (!card) {
