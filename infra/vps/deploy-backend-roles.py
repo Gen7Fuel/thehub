@@ -216,8 +216,8 @@ def main():
             if role == 'worker':
                 assert len(state['workers']) == 16 and not state['schedules']
             else:
-                assert not state['workers'] and state['leader'] and len(state['schedules']) == 20
-        print(json.dumps({'rolesHealthy': True, 'workerCount': 16, 'scheduleCount': 20}))
+                assert not state['workers'] and state['leader'] and len(state['schedules']) == 21
+        print(json.dumps({'rolesHealthy': True, 'workerCount': 16, 'scheduleCount': 21}))
         safe_to_resume = True
     except Exception:
         if stopped:
