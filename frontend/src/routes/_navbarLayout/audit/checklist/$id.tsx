@@ -490,6 +490,12 @@ function RouteComponent() {
         navigate({ to: '/no-access' });
         return;
       }
+      if (isApiError(err) && err.status === 409 &&
+          (err.details as { code?: string } | undefined)?.code === 'LEGACY_AUDIT_RETIRED') {
+        alert(err.message);
+        void navigate({ to: '/station-audits', replace: true });
+        return;
+      }
       console.error("Failed to save checklist:", err);
       alert("Error saving checklist.");
     } finally {

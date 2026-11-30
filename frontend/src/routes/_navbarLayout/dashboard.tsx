@@ -58,10 +58,9 @@ import { useAuth } from "@/context/AuthContext";
 import { useSite } from "@/context/SiteContext";
 import { getOrderRecStatusColor } from "@/lib/utils";
 import { PasswordProtection } from "@/components/custom/PasswordProtection";
-// Re-enable the audit chart and its data request after the history migration.
-// import { AuditSummaryChart } from "@/components/custom/dashboard/auditCharts";
-// import { stationAuditsService } from '@/api/station-audits/station-audits.service';
-// import type { StationAuditSectionListReadModel } from '@/api/station-audits/station-audits.types';
+import { AuditSummaryChart } from "@/components/custom/dashboard/auditCharts";
+import { stationAuditsService } from '@/api/station-audits/station-audits.service';
+import type { StationAuditSectionListReadModel } from '@/api/station-audits/station-audits.types';
 import { getGradeTheme } from "./fuel-pricing"; // Adjust relative path as needed
 import { ArrowDownRight, ArrowUpRight, Minus, Table2 } from "lucide-react";
 
@@ -509,7 +508,7 @@ function RouteComponent() {
   // const [operationalTimings, setOperationalTimings] = useState<OperationalTiming[]>([]);
   // Safe balance (end-of-day) data
   const [safeBalanceRaw, setSafeBalanceRaw] = useState<any[]>([]);
-  // const [auditStats, setAuditStats] = useState<StationAuditSectionListReadModel | null>(null);
+  const [auditStats, setAuditStats] = useState<StationAuditSectionListReadModel | null>(null);
 
   const [allTickerData, setAllTickerData] = useState<SiteTickerData[]>([]);
   const [loadingTicker, setLoadingTicker] = useState<boolean>(true);
@@ -648,7 +647,7 @@ function RouteComponent() {
           locationPromise,
           cashSummaryService.getDashboardOverShort<any>(site),
           cashSummaryService.getDashboardPayablesComparison<any>(site),
-          // stationAuditsService.getDashboardProgress(site),
+          stationAuditsService.getDashboardProgress(site),
           dashboardService.getVendors<any[]>(site),
           dashboardService.getOrderRecs<any>(site, weekStart, weekEnd),
         ]);
@@ -737,7 +736,7 @@ function RouteComponent() {
           locationResult,
           overShortResult,
           payablesResult,
-          // auditResult,
+          auditResult,
           vendorsResult,
           weekOrderRecsResult,
         ] = await slowTrackPromise;
@@ -749,7 +748,7 @@ function RouteComponent() {
           safeBalanceResult,
           overShortResult,
           payablesResult,
-          // auditResult,
+          auditResult,
         ]) {
           if (r.status === "rejected" && ((r.reason as any)?.is403 || (r.reason as any)?.status === 403)) {
             navigate({ to: "/no-access" });
@@ -769,8 +768,8 @@ function RouteComponent() {
           overShortResult.status === "fulfilled" ? overShortResult.value : [];
         const payablesRes =
           payablesResult.status === "fulfilled" ? payablesResult.value : [];
-        // const auditRes =
-        //   auditResult.status === "fulfilled" ? auditResult.value : null;
+        const auditRes =
+          auditResult.status === "fulfilled" ? auditResult.value : null;
         const vendorsArr =
           vendorsResult.status === "fulfilled" ? vendorsResult.value : [];
         const orderRecsArr =
@@ -783,7 +782,7 @@ function RouteComponent() {
         setSafeMaxBalance(locationData.safeMaxBalance ?? 25_000);
         setOverShortData(overShortRes);
         setPayablesComparisonData(payablesRes);
-        // setAuditStats(auditRes);
+        setAuditStats(auditRes);
         if (!cancelled) setLoadingAccounting(false);
 
         // ── Vendor / order rec state ──
@@ -2239,7 +2238,6 @@ function RouteComponent() {
                       />
                     </>
                   )}
-                  {/* Temporarily hidden until the Station Audit history migration is complete.
                   <div className="col-span-1">
                     {auditStats ? <AuditSummaryChart auditStats={auditStats} /> : (
                       <Card>
@@ -2250,7 +2248,6 @@ function RouteComponent() {
                       </Card>
                     )}
                   </div>
-                  */}
                 </div>
               </section>
             )}
