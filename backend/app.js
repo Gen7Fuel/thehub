@@ -133,6 +133,14 @@ app.use("/api/order-rec", orderRecRoutes);
 app.use("/api/vendors", vendorRoutes);
 app.use("/api/cycle-count", cycleCountRoutes);
 app.use("/api/planogram", planogramRoutes);
+app.use("/api/audit", (req, res, next) => {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
+  return res.status(409).json({
+    code: "LEGACY_AUDIT_RETIRED",
+    message: "Station Audits has moved. Open the new Station Audits module to continue.",
+    redirectTo: "/station-audits",
+  });
+});
 app.use("/api/audit/select-templates", selectTemplateRoutes);
 app.use("/api/audit", auditRoutes);
 app.use("/api/station-audits", stationAuditRoutes);
