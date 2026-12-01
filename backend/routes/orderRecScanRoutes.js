@@ -1,8 +1,8 @@
 const express = require('express');
-const { requireStoreAccess, lookupScanItem, validateBarcode, validateScanLines, buildScanCategories } = require('../services/orderRecScanner');
+const { requireStoreAccess, lookupScanItem, withScanMetrics, validateBarcode, validateScanLines, buildScanCategories } = require('../services/orderRecScanner');
 
 // Dependencies are passed in so endpoint behavior can be verified without live databases.
-function createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec }) {
+function createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec, getScanItemMetrics }) {
   const router = express.Router();
 
   router.get('/item', async (req, res) => {
@@ -13,7 +13,7 @@ function createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrd
       const location = await Location.findOne({ site }).lean();
       if (!location) return res.status(404).json({ message: 'Store not found.' });
       const item = await lookupScanItem(getPg(), location._id, upc);
-      return res.json(item);
+      return res.json(await withScanMetrics(item, { stationSk: location.csoCode, getMetrics: getScanItemMetrics }));
     } catch (err) {
       if (!err.status) console.error('Order rec barcode lookup failed:', err);
       return res.status(err.status || 500).json({ message: err.status ? err.message : 'Unable to look up this item. Please try again.' });

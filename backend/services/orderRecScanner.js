@@ -35,6 +35,7 @@ function scanItem(row) {
     id: row.id,
     gtin: row.gtin || row.upc_barcode || row.upc,
     upc: row.upc_barcode || row.upc || row.gtin,
+    itemBookUpc: row.upc, // key used by the reporting tables; stripped before it reaches the client
     itemName: row.description || 'Unnamed item',
     categoryNumber: String(row.category_id ?? '0'),
     onHandQty: nullableNumber(row.on_hand_qty),
@@ -57,6 +58,93 @@ async function lookupScanItem(db, siteId, barcode) {
   if (!matches.length) throw Object.assign(new Error('No item found for this barcode at this store.'), { status: 404 });
   if (matches.length > 1) throw Object.assign(new Error('This barcode matches more than one item. Please ask an administrator to check the item book.'), { status: 409 });
   return scanItem(matches[0]);
+}
+
+// ── Scan-screen figures: case quantity, cost and days on hand ────────────────
+// Sales and cost come from the reporting database at scan time (read only). Days on hand uses the same
+// on-hand snapshot the screen already shows, divided by the 30-day average daily unit sales.
+const SALES_LOOKBACK_DAYS = 30;
+const positive = value => {
+  const number = value == null || value === '' ? NaN : Number(value);
+  return Number.isFinite(number) && number > 0 ? number : null;
+};
+const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places;
+const toDate = value => {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const text = String(value ?? '').trim();
+  const compact = /^(\d{4})(\d{2})(\d{2})$/.exec(text) || /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  if (!compact || compact[1] === '0000' || compact[2] === '00' || compact[3] === '00') return null;
+  const date = new Date(Date.UTC(Number(compact[1]), Number(compact[2]) - 1, Number(compact[3])));
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+function effectiveUnitCost(master, today) {
+  const negotiated = positive(master?.negotiatedCost);
+  const from = toDate(master?.negotiatedFrom);
+  const to = toDate(master?.negotiatedTo);
+  const now = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  if (negotiated && from && to && from.getTime() <= now && now <= to.getTime()) return negotiated;
+  return positive(master?.cost);
+}
+
+function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master, sales, today = new Date() }) {
+  const packed = positive(packsPerCarton) && positive(cartonsPerCase) ? Number(packsPerCarton) * Number(cartonsPerCase) : null;
+  const caseQuantity = packed ?? positive(master?.unitsInCase);
+  const unitCost = effectiveUnitCost(master, today);
+
+  let avgDailySales = null;
+  let salesAsOf = null;
+  let noRecentSales = false;
+  if (sales) {
+    const asOf = toDate(sales.asOfDate);
+    salesAsOf = asOf ? asOf.toISOString().slice(0, 10) : null;
+    const ageDays = asOf ? (today.getTime() - asOf.getTime()) / 86400000 : null;
+    // A latest sales row older than the look-back window means nothing sold since.
+    if (ageDays != null && ageDays > SALES_LOOKBACK_DAYS) {
+      avgDailySales = 0;
+    } else if (sales.avgDailySales != null && Number.isFinite(Number(sales.avgDailySales))) {
+      avgDailySales = Math.max(0, Number(sales.avgDailySales));
+    }
+  } else if (sales === null && master) {
+    // The item has no sales history rows at all.
+    avgDailySales = 0;
+  }
+  if (avgDailySales === 0) noRecentSales = true;
+
+  let daysOnHand = null;
+  if (onHandQty != null && Number.isFinite(Number(onHandQty)) && avgDailySales != null) {
+    if (Number(onHandQty) <= 0) daysOnHand = 0;
+    else if (avgDailySales > 0) daysOnHand = round(Number(onHandQty) / avgDailySales, 1);
+  }
+  return {
+    caseQuantity,
+    unitCost: unitCost == null ? null : round(unitCost, 4),
+    caseCost: unitCost != null && caseQuantity ? round(unitCost * caseQuantity, 2) : null,
+    daysOnHand,
+    avgDailySales: avgDailySales == null ? null : round(avgDailySales, 2),
+    noRecentSales,
+    salesAsOf,
+  };
+}
+
+// Reporting-database trouble must never stop a scan: the figures just show as unavailable.
+async function withScanMetrics(scanned, { stationSk, getMetrics, timeoutMs = 4000, today = new Date() }) {
+  const { itemBookUpc, ...item } = scanned;
+  const unavailable = { ...computeScanMetrics({ ...item, master: null, sales: undefined, today }), metricsAvailable: false };
+  if (!stationSk || typeof getMetrics !== 'function') return { ...item, ...unavailable };
+  let timer;
+  try {
+    const { master, sales } = await Promise.race([
+      getMetrics(String(stationSk), String(itemBookUpc ?? item.upc)),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Scan metrics timed out')), timeoutMs); }),
+    ]);
+    return { ...item, ...computeScanMetrics({ ...item, master, sales, today }), metricsAvailable: true };
+  } catch (err) {
+    console.error('Order rec scan metrics unavailable:', err.message);
+    return { ...item, ...unavailable };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function validateScanLines(items) {
@@ -109,4 +197,4 @@ function ensureVendorAssigned(orderRec, updates) {
   }
 }
 
-module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, validateScanLines, buildScanCategories, ensureVendorAssigned };
+module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned };

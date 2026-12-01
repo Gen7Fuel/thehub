@@ -8,7 +8,7 @@ const ProductCategory = require('../models/ProductCategory');
 const Location = require('../models/Location');
 const Role = require('../models/Role');
 const User = require('../models/User');
-const { getUPC_barcode, getCoreMarkPriceBookByUPCs } = require('../services/sqlService');
+const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics } = require('../services/sqlService');
 const { isOffPlanogram, loadPlanogramGtinSet } = require('../utils/planogram');
 const { calcSingleVendorLeadTime } = require('../utils/calcSingleVendorLeadTime');
 const { pushNotification } = require('../services/notificationService');
@@ -21,7 +21,7 @@ const { logChange } = require('../middleware/changeLogger');
 
 const requestSource = (req, fallback) => req.headers['x-action-source'] || fallback;
 
-router.use('/scan', createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec }));
+router.use('/scan', createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec, getScanItemMetrics }));
 router.use(createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap }));
 
 // Get all

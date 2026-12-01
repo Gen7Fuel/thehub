@@ -3,7 +3,7 @@ import express from 'express'
 import { createServer } from 'node:http'
 import knex from 'knex'
 import { createOrderRecScanRouter } from '../routes/orderRecScanRoutes.js'
-import { validateBarcode, validateScanLines, buildScanCategories, requireStoreAccess, lookupScanItem, ensureVendorAssigned } from '../services/orderRecScanner.js'
+import { validateBarcode, validateScanLines, buildScanCategories, requireStoreAccess, lookupScanItem, ensureVendorAssigned, computeScanMetrics, withScanMetrics } from '../services/orderRecScanner.js'
 
 const permissionMap = new Map([['orderRec', 42], ['orderRec.scanToOrder', 43]])
 const user = () => ({ stationName: 'Rankin', email: 'store@example.com', role: { permissionsArray: [{ permId: 42, value: true }, { permId: 43, value: true }] } })
@@ -62,13 +62,70 @@ describe('scanned order validation', () => {
   })
 })
 
+describe('scan screen figures: case quantity, cost and days on hand', () => {
+  const today = new Date('2026-12-01T15:00:00Z')
+  const master = { cost: '1.8333', negotiatedCost: null, negotiatedFrom: '0000-00-00', negotiatedTo: '0000-00-00', unitsInCase: '6' }
+  const sales = { asOfDate: '20261130', avgDailySales: 3.1666666 }
+  const base = { onHandQty: 119, packsPerCarton: 6, cartonsPerCase: 4, master, sales, today }
+
+  it('divides the on-hand snapshot by 30-day average daily sales and rounds to one decimal', () => {
+    expect(computeScanMetrics(base)).toMatchObject({ daysOnHand: 37.6, avgDailySales: 3.17, noRecentSales: false, salesAsOf: '2026-11-30' })
+  })
+  it('uses the item book packing for the case quantity and the reporting database only as a fallback', () => {
+    expect(computeScanMetrics(base).caseQuantity).toBe(24)
+    expect(computeScanMetrics({ ...base, packsPerCarton: null }).caseQuantity).toBe(6)
+    expect(computeScanMetrics({ ...base, packsPerCarton: null, master: { ...master, unitsInCase: '0' } }).caseQuantity).toBeNull()
+  })
+  it('shows unit cost and case cost, rounded for money', () => {
+    expect(computeScanMetrics(base)).toMatchObject({ unitCost: 1.8333, caseCost: 44 })
+    expect(computeScanMetrics({ ...base, master: { ...master, cost: '7.5', unitsInCase: '50' }, packsPerCarton: null })).toMatchObject({ unitCost: 7.5, caseCost: 375 })
+  })
+  it('applies a negotiated cost only inside its valid date window', () => {
+    const negotiated = { ...master, negotiatedCost: '1.50', negotiatedFrom: '2026-11-01', negotiatedTo: '2026-12-31' }
+    expect(computeScanMetrics({ ...base, master: negotiated }).unitCost).toBe(1.5)
+    expect(computeScanMetrics({ ...base, master: { ...negotiated, negotiatedTo: '2026-11-15' } }).unitCost).toBe(1.8333)
+    expect(computeScanMetrics({ ...base, master: { ...negotiated, negotiatedFrom: '0000-00-00', negotiatedTo: '0000-00-00' } }).unitCost).toBe(1.8333)
+  })
+  it('does not invent a cost, and does not turn missing figures into zero', () => {
+    expect(computeScanMetrics({ ...base, master: { ...master, cost: null } })).toMatchObject({ unitCost: null, caseCost: null })
+    expect(computeScanMetrics({ ...base, master: { ...master, cost: '0' } }).unitCost).toBeNull()
+    expect(computeScanMetrics({ ...base, onHandQty: null }).daysOnHand).toBeNull()
+    expect(computeScanMetrics({ ...base, sales: { asOfDate: '20261130', avgDailySales: null } })).toMatchObject({ daysOnHand: null, avgDailySales: null, noRecentSales: false })
+  })
+  it('reports no recent sales instead of an infinite number of days', () => {
+    expect(computeScanMetrics({ ...base, sales: { asOfDate: '20261130', avgDailySales: 0 } })).toMatchObject({ daysOnHand: null, avgDailySales: 0, noRecentSales: true })
+    expect(computeScanMetrics({ ...base, sales: { asOfDate: '20261001', avgDailySales: 4 } })).toMatchObject({ daysOnHand: null, noRecentSales: true })
+    expect(computeScanMetrics({ ...base, sales: null })).toMatchObject({ daysOnHand: null, noRecentSales: true })
+  })
+  it('shows zero days when nothing is on hand', () => {
+    expect(computeScanMetrics({ ...base, onHandQty: 0 }).daysOnHand).toBe(0)
+    expect(computeScanMetrics({ ...base, onHandQty: -3 }).daysOnHand).toBe(0)
+  })
+  it('never blocks a scan when the reporting database fails, is slow, or the store has no code', async () => {
+    const item = { id: 7, upc: '12345678905', onHandQty: 12.5, packsPerCarton: 6, cartonsPerCase: 4 }
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const failed = await withScanMetrics(item, { stationSk: '30900', getMetrics: async () => { throw new Error('SQL down') } })
+    expect(failed).toMatchObject({ id: 7, metricsAvailable: false, daysOnHand: null, unitCost: null, caseQuantity: 24 })
+    const slow = await withScanMetrics(item, { stationSk: '30900', timeoutMs: 20, getMetrics: () => new Promise(() => {}) })
+    expect(slow.metricsAvailable).toBe(false)
+    expect((await withScanMetrics(item, { stationSk: '', getMetrics: vi.fn() })).metricsAvailable).toBe(false)
+    const ok = await withScanMetrics(item, { stationSk: 30900, getMetrics: async (station, upc) => { expect([station, upc]).toEqual(['30900', '12345678905']); return { master, sales } }, today })
+    expect(ok).toMatchObject({ metricsAvailable: true, daysOnHand: 3.9, caseQuantity: 24 })
+    quiet.mockRestore()
+  })
+})
+
 describe('scan endpoints (HTTP, isolated database dependencies)', () => {
-  let server, baseUrl, currentUser, rows, location, lookupFailed, db, createOrderRec
+  let server, baseUrl, currentUser, rows, location, lookupFailed, db, createOrderRec, getScanItemMetrics
   beforeEach(async () => {
     currentUser = user()
     rows = [row]
-    location = { _id: 'location-1' }
+    location = { _id: 'location-1', csoCode: '30900' }
     lookupFailed = false
+    getScanItemMetrics = vi.fn(async () => ({
+      master: { cost: '2.00', negotiatedCost: null, unitsInCase: '24' },
+      sales: { asOfDate: new Date().toISOString().slice(0, 10).replaceAll('-', ''), avgDailySales: 2.5 },
+    }))
     db = vi.fn(() => {
       const builder = {
         where: vi.fn().mockReturnThis(),
@@ -93,6 +150,7 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
       Location: { findOne: () => ({ lean: async () => location }) },
       getPermissionMap: () => permissionMap,
       createOrderRec,
+      getScanItemMetrics,
     }))
     server = createServer(app)
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -110,6 +168,27 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ id: 7, itemName: 'Coffee', onHandQty: 12.5 })
     expect(db.mock.results[0].value.where).toHaveBeenCalledWith({ site: 'location-1' })
+  })
+  it('adds days on hand, case quantity and cost for the store by its CSO code', async () => {
+    const response = await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)
+    expect(await response.json()).toMatchObject({ metricsAvailable: true, caseQuantity: 24, unitCost: 2, caseCost: 48, daysOnHand: 5, avgDailySales: 2.5 })
+    // the item book key (upc), not the barcode shown on screen (upc_barcode)
+    expect(getScanItemMetrics).toHaveBeenCalledWith('30900', '12345678905')
+    expect(await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()).not.toHaveProperty('itemBookUpc')
+  })
+  it('still returns the item, with the new figures unavailable, when the reporting database fails', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    getScanItemMetrics.mockRejectedValue(new Error('SQL down'))
+    const response = await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ id: 7, itemName: 'Coffee', onHandQty: 12.5, metricsAvailable: false, daysOnHand: null, unitCost: null, caseQuantity: 24 })
+    quiet.mockRestore()
+  })
+  it('does not ask the reporting database for another store or an unknown barcode', async () => {
+    rows = []
+    expect((await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).status).toBe(404)
+    expect((await fetch(`${baseUrl}/item?site=Other%20store&upc=012345678905`)).status).toBe(403)
+    expect(getScanItemMetrics).not.toHaveBeenCalled()
   })
   it('returns 404 for an unknown barcode and 409 for an ambiguous barcode', async () => {
     rows = []

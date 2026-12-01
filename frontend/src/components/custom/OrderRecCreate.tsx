@@ -20,10 +20,58 @@ interface ScannedItem {
   lastInventoryDate: string | null
   imageUrl: string | null
   active: boolean
+  // Added figures. Optional because a draft saved before they existed has none.
+  caseQuantity?: number | null
+  unitCost?: number | null
+  caseCost?: number | null
+  daysOnHand?: number | null
+  avgDailySales?: number | null
+  noRecentSales?: boolean
+  metricsAvailable?: boolean
   quantity: number
 }
 
 interface Draft { items: ScannedItem[] }
+
+const money = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD', minimumFractionDigits: 2, maximumFractionDigits: 4 })
+const count = new Intl.NumberFormat('en-CA', { maximumFractionDigits: 1 })
+const cents = (value: number) => new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' }).format(value)
+
+function ItemFigures({ item }: { item: ScannedItem }) {
+  const caseQuantity = item.caseQuantity ?? (item.packsPerCarton && item.cartonsPerCase ? item.packsPerCarton * item.cartonsPerCase : null)
+  const unavailable = item.metricsAvailable === false
+  let days = 'Unavailable'
+  let basis: string | null = null
+  if (item.daysOnHand != null) {
+    days = `${count.format(item.daysOnHand)} ${item.daysOnHand === 1 ? 'day' : 'days'}`
+    if (item.avgDailySales != null) basis = `Based on ${count.format(item.avgDailySales)} units sold per day over the last 30 days.`
+  } else if (item.noRecentSales) {
+    days = 'No recent sales'
+    basis = 'Nothing sold in the last 30 days.'
+  } else if (item.onHandQty == null) {
+    basis = 'On-hand quantity is unavailable.'
+  } else if (unavailable) {
+    basis = 'Sales data could not be loaded. Scan again to retry.'
+  }
+  return (
+    <dl className="mt-3 grid grid-cols-1 gap-2 border-t pt-3 text-sm min-[400px]:grid-cols-3" aria-label="Item figures">
+      <div>
+        <dt className="text-xs text-muted-foreground">Days on hand</dt>
+        <dd className="font-semibold">{days}</dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted-foreground">Case quantity</dt>
+        <dd className="font-semibold">{caseQuantity ? `${count.format(caseQuantity)} units` : 'Unavailable'}</dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted-foreground">Cost of item</dt>
+        <dd className="font-semibold">{item.unitCost != null ? `${money.format(item.unitCost)} each` : 'Unavailable'}</dd>
+        {item.caseCost != null && <dd className="text-xs text-muted-foreground">{cents(item.caseCost)} per case</dd>}
+      </div>
+      {basis && <p className="text-xs text-muted-foreground min-[400px]:col-span-3">{basis}</p>}
+    </dl>
+  )
+}
 export function OrderRecCreate() {
   const { user } = useAuth()
   const { selectedSite } = useSite()
@@ -221,12 +269,10 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
               </div>
               <div className="my-3 rounded-lg bg-muted/50 p-3 text-sm">
                 <p>On hand: <strong>{item.onHandQty ?? 'Unavailable'}</strong> units</p>
-                <p className="mt-1 text-xs text-muted-foreground">{item.packsPerCarton && item.cartonsPerCase
-                  ? `${item.packsPerCarton * item.cartonsPerCase} units per case`
-                  : 'Units per case unavailable'}</p>
                 <p className="mt-1 text-xs text-muted-foreground">{item.lastInventoryDate
                   ? `Inventory as of ${new Date(item.lastInventoryDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}`
                   : 'Inventory date unavailable'}</p>
+                <ItemFigures item={item} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor={`quantity-${item.id}`} className="text-sm font-semibold">Cases to order</label>
