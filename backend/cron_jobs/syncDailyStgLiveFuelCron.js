@@ -1,15 +1,19 @@
 const cron = require('../runtime/scheduler').forModule('syncDailyStgLiveFuelCron');
+const { cronLog } = require('../runtime/cronRunContext');
 const mssql = require('mssql');
 const { getPool } = require('../services/sqlService');
 
 async function processDailyScheduledSync() {
   let transaction;
+  let transactionStarted = false;
+  let processed = 0;
 
   try {
     const pool = await getPool();
     transaction = new mssql.Transaction(pool);
 
     await transaction.begin();
+    transactionStarted = true;
     console.log("Starting daily effective-date schedule sync for Station Discounts...");
 
     const tables = [
@@ -36,6 +40,9 @@ async function processDailyScheduledSync() {
         `);
 
       console.log(`Found ${stgData.recordset.length} pending updates to push to ${liveTableName}`);
+      cronLog.info('Read station discounts due on the SQL Server business date', {
+        table: table.name, due: stgData.recordset.length,
+      });
 
       for (const row of stgData.recordset) {
         const cleanParamName = (k) => k.replace(/[^a-zA-Z0-9]/g, '');
@@ -109,18 +116,24 @@ async function processDailyScheduledSync() {
           SET [Schedule_Effective_From] = NULL, [Updated_At] = NULL
           WHERE ${whereClause}
         `);
+        processed++;
       }
     }
 
     await transaction.commit();
+    transactionStarted = false;
     console.log("Daily scheduled sync processed and updated cleanly.");
+    cronLog.info('Committed station discount promotion', { processed });
+    if (processed === 0) cronLog.skip('no_station_discounts_due');
   } catch (err) {
     // Only attempt rollback if the transaction was successfully started
-    if (transaction && transaction._begun) {
+    if (transactionStarted) {
       try {
         await transaction.rollback();
+        cronLog.warn('Rolled back station discount promotion', { processedBeforeRollback: processed });
       } catch (rollbackErr) {
         console.error("Rollback failed:", rollbackErr);
+        cronLog.error('Could not confirm station discount transaction rollback');
       }
     }
     console.error("Daily scheduled sync run failed:", err);
@@ -135,15 +148,18 @@ cron.schedule("5 0 * * *", async () => {
   const maxCronRetries = 3;
   for (let attempt = 1; attempt <= maxCronRetries; attempt++) {
     try {
+      cronLog.info('Starting station discount promotion attempt', { attempt, maxAttempts: maxCronRetries });
       await processDailyScheduledSync();
       break; // Exit loop on success
     } catch (err) {
       console.error(`Daily scheduled sync failed on attempt ${attempt}/${maxCronRetries}.`);
+      cronLog.warn('Station discount promotion attempt failed', { attempt, maxAttempts: maxCronRetries });
       if (attempt < maxCronRetries) {
         console.log("Waiting 30 seconds before retrying entire sync job...");
         await new Promise(res => setTimeout(res, 30000));
       } else {
         console.error("CRITICAL: Daily scheduled sync completely failed after max retries.");
+        cronLog.fail('station_discount_retries_exhausted');
       }
     }
   }

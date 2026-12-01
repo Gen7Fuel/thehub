@@ -55,9 +55,15 @@ function schedulerFixture(enabled = true) {
   };
   const runtime = load('scheduler.js', {
     './role': { runsSchedules: () => enabled },
-    'node-cron': { schedule(expression, callback) { callbacks.push(callback); return { stop() {} }; } },
+    '../models/CronJob': { async updateOne() {} },
+    './cronRuns': { async trackScheduledRun(definition, date, handler) {
+      tracked.push({ definition, date });
+      return handler();
+    } },
+    'node-cron': { schedule(expression, callback) { callbacks.push(callback); return { stop() {}, getNextRun: () => null }; } },
   }, { setInterval(callback) { renew = callback; return 1; }, clearInterval() {} });
-  return { runtime, redis, callbacks, values, renew: () => renew() };
+  const tracked = [];
+  return { runtime, redis, callbacks, values, tracked, renew: () => renew() };
 }
 test('API and worker do not register cron timers, including manual report imports', () => {
   const f = schedulerFixture(false);
@@ -87,6 +93,71 @@ test('scheduler shutdown drains an active callback before releasing its lease', 
   assert.equal(closed, false); assert.equal(f.values.has('gen7hub:runtime:scheduler:leader:v1'), true);
   finish(); await run; await stop;
   assert.equal(f.values.has('gen7hub:runtime:scheduler:leader:v1'), false);
+});
+test('scheduler tracks the supported tick under its stable key and runs legacy callbacks as before', async () => {
+  const f = schedulerFixture();
+  const calls = [];
+  f.runtime.forModule('dashboardCacheCron').schedule('0 8 * * *', () => calls.push('dashboard'), { timezone: 'America/Toronto' });
+  f.runtime.forModule('archiveOldNotification').schedule('0 0 * * 0', () => calls.push('notifications'));
+  f.runtime.forModule('fuelInventoryReportCron').schedule('0 5 * * *', () => calls.push('inventory'));
+  await f.runtime.startLease(f.redis, assert.fail);
+  const date = new Date('2026-12-01T13:00:00Z');
+  for (const callback of f.callbacks) await callback({ date });
+  assert.deepEqual(calls, ['dashboard', 'notifications', 'inventory']);
+  assert.equal(f.tracked.length, 1);
+  assert.equal(f.tracked[0].definition.key, 'dashboard-cache');
+  assert.equal(f.tracked[0].definition.timezone, 'America/Toronto');
+  assert.equal(f.tracked[0].date.toISOString(), date.toISOString());
+  await f.runtime.closeScheduler();
+});
+test('queue worker claims a run once and persists the awaited result and its scoped logs', async () => {
+  const { cronLog } = require('../runtime/cronRunContext');
+  const row = { _id: 'a', jobKey: 'dashboard-cache', trigger: 'manual-ui', status: 'queued' };
+  const runs = {
+    async findOneAndUpdate(query, { $set }) {
+      if (row.status !== query.status) return null;
+      return Object.assign(row, $set);
+    },
+    async updateOne(query, { $set }) {
+      if (row.status === query.status) Object.assign(row, $set);
+    },
+  };
+  const runtime = load('cronRuns.js', { '../models/CronJobRun': runs, '../models/CronJob': {} }, { performance });
+  let resolveWork;
+  const work = runtime.executeQueuedRun(row._id, row.jobKey, async () => {
+    await new Promise(resolve => { resolveWork = resolve; });
+    cronLog.warn('One site kept its cache', { site: 'Test site' });
+    cronLog.partial('site_degraded');
+    return 2;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(row.status, 'running');
+  assert.ok(row.startedAt);
+  assert.equal(row.finishedAt, undefined);
+  assert.equal(await runtime.executeQueuedRun(row._id, row.jobKey, assert.fail), undefined);
+  resolveWork();
+  assert.equal(await work, 2);
+  assert.equal(row.status, 'partial');
+  assert.equal(row.reason, 'site_degraded');
+  assert.ok(row.finishedAt);
+  assert.equal(row.exclusive, false);
+  assert.equal(row.logs[1].context.site, 'Test site');
+});
+test('a scheduled cache refresh records a skipped run when a manual run holds the lock', async () => {
+  const attempted = [];
+  const runs = { async create(fields) {
+    attempted.push(fields);
+    if (fields.exclusive) throw Object.assign(new Error('duplicate'), { code: 11000 });
+    return fields;
+  } };
+  const runtime = load('cronRuns.js', { '../models/CronJobRun': runs, '../models/CronJob': {} });
+  const scheduledFor = new Date('2026-12-01T13:00:00Z');
+  await runtime.trackScheduledRun({ key: 'dashboard-cache', timezone: 'America/Toronto' }, scheduledFor, assert.fail);
+  assert.equal(attempted.length, 2);
+  assert.equal(attempted[1].scheduledFor, scheduledFor);
+  assert.equal(attempted[1].status, 'skipped');
+  assert.equal(attempted[1].reason, 'already_running');
+  assert.equal(attempted[1].startedAt, undefined);
 });
 test('socket bridge preserves private room routing and rejects unexpected events', async () => {
   const subscriber = new EventEmitter(); subscriber.subscribe = async () => {}; subscriber.quit = async () => {};

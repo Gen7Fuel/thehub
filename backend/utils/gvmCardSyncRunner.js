@@ -4,6 +4,7 @@
  */
 const { createHash } = require("node:crypto");
 const { planCardSync, toBulkOperations } = require("./gvmCardSync");
+const { cronLog } = require('../runtime/cronRunContext');
 
 const REPORT_TO = "mohammad@gen7fuel.com";
 const REVIEW_HASH_KEY = "gen7hub:gvm-card-sync:review";
@@ -29,6 +30,7 @@ function reviewTable(review) {
 async function runGvmCardSync({ trigger = "schedule", dryRun = false } = {}, dependencies) {
   const { readGvmCards, Fleet, emailQueue, redis } = dependencies || defaultDependencies();
   const send = (subject, html) => emailQueue.add(`gvm-card-sync-${Date.now()}`, { to: REPORT_TO, subject, html });
+  let cardSyncCompleted = false;
   try {
     const { cards, pages } = await readGvmCards();
     const hubCards = await Fleet.find({}, { fleetCardNumber: 1, customerName: 1, driverName: 1, status: 1, _id: 0 }).lean();
@@ -52,6 +54,11 @@ async function runGvmCardSync({ trigger = "schedule", dryRun = false } = {}, dep
     };
     if (dryRun) return { ...summary, plan };
 
+    cronLog.info('Compared source and Hub fleet cards', {
+      pages, sourceCards: summary.gvmCards, hubCards: summary.hubCards, matched: summary.matched,
+      plannedCreates: summary.planned.creates, reviewCount: summary.review, blockerCount: summary.blockers.length,
+    });
+
     if (plan.blockers.length) throw new Error(`SYNC_REFUSED: ${plan.blockers.join("; ")}. Nothing was changed.`);
     const operations = toBulkOperations(plan);
     if (operations.length) {
@@ -59,6 +66,8 @@ async function runGvmCardSync({ trigger = "schedule", dryRun = false } = {}, dep
       summary.created = result.upsertedCount || 0;
       summary.updated = result.modifiedCount || 0;
     }
+    cardSyncCompleted = true;
+    cronLog.info('Fleet card changes applied', { created: summary.created, updated: summary.updated });
     console.log(`[GVM Cards] Sync done: ${JSON.stringify(summary)}`);
 
     // mail only when the list of things to review has changed, so the same items are not sent every evening
@@ -66,13 +75,18 @@ async function runGvmCardSync({ trigger = "schedule", dryRun = false } = {}, dep
       const fingerprint = createHash("sha256")
         .update(JSON.stringify(plan.review.map((r) => [r.kind, r.card, r.account, r.detail]).sort())).digest("hex");
       if ((await redis.get(REVIEW_HASH_KEY)) !== fingerprint) {
-        await send(`GVM fleet card sync: ${plan.review.length} item(s) to review`,
+        const reviewEmail = await send(`GVM fleet card sync: ${plan.review.length} item(s) to review`,
           `<p>Created ${summary.created}, updated ${summary.updated}. GVM lists ${summary.gvmCards} cards, Hub had ${summary.hubCards}.</p>${reviewTable(plan.review)}`);
+        cronLog.info('Fleet card review email queued', { queueJobId: reviewEmail?.id });
         await redis.set(REVIEW_HASH_KEY, fingerprint);
       }
     }
     return summary;
   } catch (error) {
+    if (cardSyncCompleted) {
+      cronLog.error('Card sync completed but the review notification failed');
+      cronLog.partial('review_notification_failed');
+    }
     if (!dryRun) {
       await send("GVM fleet card sync failed",
         `<p>The ${escapeHtml(trigger)} sync of GVM fleet cards did not complete.</p><pre>${escapeHtml(String(error.message).split("\n")[0].split(" Caption:")[0])}</pre>`);

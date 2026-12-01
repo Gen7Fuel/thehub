@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const cron = require('../runtime/scheduler').forModule('postgresParquetExportCron');
+const { cronLog } = require('../runtime/cronRunContext');
 const parquet = require("parquetjs-lite");
 const { BlobServiceClient } = require("@azure/storage-blob");
 const { getPg } = require("../config/pg");
@@ -118,6 +119,7 @@ async function exportTableToParquet(tableName, containerClient, db) {
       await writer.appendRow(cleanRow);
     }
     await writer.close();
+    const { size: bytes } = await fs.promises.stat(tempFilePath);
 
     // 5. Upload Parquet file to Azure Blob Storage
     const blobName = `hub_postgres_parquet_exports/${tableName}/${tableName}_master.parquet`;
@@ -128,7 +130,7 @@ async function exportTableToParquet(tableName, containerClient, db) {
       blobHTTPHeaders: { blobContentType: "application/x-parquet" },
     });
 
-    return blobName;
+    return { blobName, rows: rows.length, bytes };
   } finally {
     // Clean up temporary local Parquet file
     if (fs.existsSync(tempFilePath)) {
@@ -141,6 +143,7 @@ async function exportTableToParquet(tableName, containerClient, db) {
  * Main function to fetch tables and trigger export process
  */
 async function runPostgresParquetExport() {
+  cronLog.info('Preparing PostgreSQL Parquet exports');
   const db = getPg();
 
   // Initialize Azure Blob Container Client once for all tables
@@ -156,6 +159,8 @@ async function runPostgresParquetExport() {
   const blobServiceClient =
     BlobServiceClient.fromConnectionString(connectionString);
   const containerClient = blobServiceClient.getContainerClient(containerName);
+  let uploaded = 0;
+  let currentTable;
 
   try {
     console.log("🚀 Fetching PostgreSQL schema tables...");
@@ -170,6 +175,10 @@ async function runPostgresParquetExport() {
     const targetTables = allTables.filter(
       (table) => !EXCLUDED_TABLES.includes(table)
     );
+    cronLog.info('Selected PostgreSQL tables for export', {
+      tables: targetTables.length, excluded: allTables.length - targetTables.length,
+    });
+    if (targetTables.length === 0) cronLog.skip('no_postgres_export_tables');
 
     console.log(
       `📋 Found ${targetTables.length} tables to export:`,
@@ -177,18 +186,26 @@ async function runPostgresParquetExport() {
     );
 
     for (const tableName of targetTables) {
+      currentTable = tableName;
       console.log(`➤ Processing table: ${tableName}`);
-      const uploadedBlob = await exportTableToParquet(
+      const { blobName, rows, bytes } = await exportTableToParquet(
         tableName,
         containerClient,
         db
       );
-      console.log(`✔ Successfully exported ${tableName} -> ${uploadedBlob}`);
+      uploaded++;
+      cronLog.info('Uploaded PostgreSQL Parquet export to Azure', { table: tableName, rows, bytes });
+      console.log(`✔ Successfully exported ${tableName} -> ${blobName}`);
     }
 
     console.log("✅ All Postgres Parquet exports completed successfully.");
   } catch (err) {
     console.error("❌ Postgres Parquet Export Failed:", err);
+    cronLog.error('PostgreSQL export stopped before all tables were uploaded', { table: currentTable, uploaded });
+    if (uploaded > 0) cronLog.partial('some_postgres_parquet_exports_failed');
+    else cronLog.fail('postgres_parquet_export_failed');
+  } finally {
+    cronLog.info('PostgreSQL Parquet export totals', { uploaded });
   }
 }
 

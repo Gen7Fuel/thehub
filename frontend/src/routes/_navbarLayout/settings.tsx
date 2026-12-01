@@ -1,7 +1,6 @@
 import { createFileRoute, Link, Outlet } from '@tanstack/react-router'
 import { useState } from 'react'
 import { cashRecService } from '@/api/cash-rec/cash-rec.service'
-import { dashboardService } from '@/api/dashboard/dashboard.service'
 import { fuelStationTanksService } from '@/api/fuel-management/fuel-station-tanks.service'
 import { useAuth } from "@/context/AuthContext";
 import { MasterDetailShell } from "@/components/custom/masterDetailShell";
@@ -20,9 +19,6 @@ export const Route = createFileRoute('/_navbarLayout/settings')({
 function RouteComponent() {
 
   const { user } = useAuth();
-  const [cacheRefreshing, setCacheRefreshing] = useState(false);
-  const [cacheMessage, setCacheMessage] = useState('');
-
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState('');
 
@@ -32,18 +28,6 @@ function RouteComponent() {
   // const access = user?.access || "{}" //markpoint
   const access = user?.access || {}
 
-  const handleRefreshCache = async () => {
-    setCacheRefreshing(true);
-    setCacheMessage('');
-    try {
-      const result = await dashboardService.refreshCacheForSettings();
-      setCacheMessage(result.message);
-    } catch (err: any) {
-      setCacheMessage(err.message || 'Cache refresh failed');
-    } finally {
-      setCacheRefreshing(false);
-    }
-  };
   // NEW SYNC HANDLER
   const handleManualSync = async () => {
     if (!confirm("This will pull sales and tank data for yesterday/today. Continue?")) return;
@@ -106,17 +90,12 @@ function RouteComponent() {
               Hub Logs
             </Link>
           )}
+          {access?.settings?.cronJobs?.view === true && (
+            <Link className='p-2 w-full' to='/settings/cron-jobs' activeProps={activeProps}>
+              Cron Jobs
+            </Link>
+          )}
           <div className='mt-4 pt-4 border-t border-gray-300 border-dashed w-full flex flex-col items-start'>
-            <button
-              onClick={handleRefreshCache}
-              disabled={cacheRefreshing}
-              className='p-2 text-sm text-blue-600 hover:text-blue-800 disabled:text-gray-400 cursor-pointer disabled:cursor-not-allowed'
-            >
-              {cacheRefreshing ? 'Refreshing...' : 'Refresh Dashboard Cache'}
-            </button>
-            {cacheMessage && (
-              <span className='text-xs text-gray-500 mt-1 pr-2'>{cacheMessage}</span>
-            )}
             {/* NEW MANUAL SYNC BUTTON */}
             <button
               onClick={handleManualSync}
@@ -126,9 +105,9 @@ function RouteComponent() {
               {syncing ? 'Syncing Data...' : 'Run Manual Fuel Sync'}
             </button>
 
-            {(cacheMessage || syncMessage) && (
+            {syncMessage && (
               <span className='text-xs text-gray-500 mt-1 pr-2'>
-                {syncMessage || cacheMessage}
+                {syncMessage}
               </span>
             )}
             <button
