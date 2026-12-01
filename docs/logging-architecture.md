@@ -16,9 +16,16 @@ and durable business changes.
 
 ## Hub Logs in Settings
 
-Hub Logs reads the current MongoDB access and change collections. Date filters
-use UTC, and the request ID is available in both collections for correlation.
-Archived blobs can be viewed through a separate workflow when it is implemented.
+Hub Logs shows live MongoDB records and reads archived records from Azure in the
+Historical Logs tab. Each log type has its own live date range. A historical
+search covers up to seven inclusive UTC dates and ends before the earliest live
+UTC date for that log type. The URL preserves the selected historical dates and
+log type across reloads. Archived rows are streamed, verified, and served as
+pages without persisting the records in MongoDB or browser storage. Historical
+results also carry both collections’ live date ranges so related-log links use
+MongoDB when the entry’s UTC date is still live in the destination collection.
+Archive lookups for related records are limited to the entry’s UTC date when it
+falls before the destination collection’s live range.
 
 On an existing installation, use **Settings → Permissions** to add a leaf named
 `hubLogs` to the `settings` tree. Then grant it to the appropriate roles or users.

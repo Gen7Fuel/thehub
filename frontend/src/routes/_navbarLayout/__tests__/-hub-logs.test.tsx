@@ -4,10 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), useAuth: vi.fn() }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), useAuth: vi.fn(), search: vi.fn(), navigate: vi.fn() }))
 vi.mock('@tanstack/react-router', async (importOriginal) => ({
   ...await importOriginal<typeof import('@tanstack/react-router')>(),
-  createFileRoute: () => (options: unknown) => ({ options }),
+  createFileRoute: () => (options: unknown) => ({ options, useSearch: mocks.search, useNavigate: () => mocks.navigate }),
 }))
 vi.mock('@/api/core/clients', () => ({ apiClient: { get: mocks.get } }))
 vi.mock('@/context/AuthContext', () => ({ useAuth: mocks.useAuth }))
@@ -28,12 +28,15 @@ const lazyRouteTimeout = { timeout: 5_000 }
 function renderHubLogs() {
   const queryClient = new QueryClient()
   const Component = Route.options.component as ComponentType
-  return render(<QueryClientProvider client={queryClient}><Suspense><Component /></Suspense></QueryClientProvider>)
+  const tree = () => <QueryClientProvider client={queryClient}><Suspense><Component /></Suspense></QueryClientProvider>
+  const view = render(tree())
+  return { rerenderRoute: () => view.rerender(tree()) }
 }
 
 describe('Hub Logs', () => {
   beforeEach(() => {
     mocks.useAuth.mockReturnValue({ user: { id: 'admin', access: { settings: { hubLogs: true } } } })
+    mocks.search.mockReturnValue({})
     mocks.get.mockImplementation((path, config) => {
       if (path.endsWith('/filter-options')) {
         const values = config.params.field === 'sites' ? ['Rankin'] : ['tester@example.com', 'another@example.com']
@@ -57,6 +60,59 @@ describe('Hub Logs', () => {
     renderHubLogs()
     expect((await screen.findByRole('alert', {}, lazyRouteTimeout)).textContent).toContain('permission to view Hub Logs')
     expect(mocks.get).not.toHaveBeenCalled()
+  })
+
+  it('opens the Historical Logs tab through route search params', async () => {
+    const user = userEvent.setup()
+    renderHubLogs()
+    await user.click(await screen.findByRole('tab', { name: 'Historical Logs' }, lazyRouteTimeout))
+    expect(mocks.navigate).toHaveBeenCalledWith(expect.objectContaining({
+      search: { tab: 'history', logType: 'access' },
+    }))
+  })
+
+  it('loads saved dates from the historical route without loading the live table', async () => {
+    const search = { tab: 'history', logType: 'change', from: '2026-11-15', to: '2026-11-21', sort: 'asc' }
+    const validateSearch = Route.options.validateSearch
+    if (typeof validateSearch !== 'function') throw new Error('Hub Logs search validator is missing')
+    mocks.search.mockReturnValue(validateSearch(search))
+    mocks.get.mockResolvedValueOnce({ data: { liveFrom: '2026-12-01', liveTo: '2026-12-01', historicalThrough: '2026-11-30' } })
+    mocks.get.mockResolvedValueOnce({ data: { logs: [changeLog], nextCursor: null, availableDays: ['2026-11-15'] } })
+    renderHubLogs()
+    await screen.findByText('Site changed', {}, lazyRouteTimeout)
+    expect(screen.getByRole('tab', { name: 'Historical Logs' }).getAttribute('aria-selected')).toBe('true')
+    expect(mocks.get.mock.calls.map(([path]) => path)).toEqual(['/hub-logs/change/range', '/hub-logs/change/history'])
+    expect(mocks.get).toHaveBeenLastCalledWith('/hub-logs/change/history', expect.objectContaining({
+      params: expect.objectContaining({ from: search.from, to: search.to, sort: 'asc' }),
+      headers: expect.objectContaining({ 'X-Required-Permission': 'settings.hubLogs' }),
+    }))
+  })
+
+  it('opens live Change Logs from an archived access row when the change date is still live', async () => {
+    const accessRange = { liveFrom: '2026-12-01', liveTo: '2026-12-02', historicalThrough: '2026-11-30' }
+    const changeRange = { liveFrom: '2026-11-29', liveTo: '2026-12-02', historicalThrough: '2026-11-28' }
+    mocks.search.mockReturnValue({ tab: 'history', logType: 'access', from: '2026-11-24', to: '2026-11-30' })
+    mocks.get.mockResolvedValueOnce({ data: accessRange })
+    mocks.get.mockResolvedValueOnce({ data: {
+      logs: [accessLog], nextCursor: null, availableDays: ['2026-11-30'],
+      liveRanges: { access: accessRange, change: changeRange },
+    } })
+    const user = userEvent.setup()
+    const { rerenderRoute } = renderHubLogs()
+    mocks.navigate.mockImplementation(({ search }) => {
+      mocks.search.mockReturnValue(search)
+      rerenderRoute()
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Details' }, lazyRouteTimeout))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Find related change logs' }))
+    await screen.findByText('Site changed')
+    expect(screen.getByRole('tab', { name: 'Change Logs' }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByText('Related request')).toBeTruthy()
+    expect(mocks.get.mock.calls.map(([path]) => path)).toEqual(['/hub-logs/access/range', '/hub-logs/access/history', '/hub-logs/change'])
+    expect(mocks.get).toHaveBeenLastCalledWith('/hub-logs/change', expect.objectContaining({
+      params: expect.objectContaining({ requestId: accessLog.requestId }),
+    }))
   })
 
   it('shows dates above the log table and applies multiple server options from the filter dialog', async () => {

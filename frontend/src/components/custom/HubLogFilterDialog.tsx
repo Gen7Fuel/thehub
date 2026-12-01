@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { SlidersHorizontal } from 'lucide-react'
-import { hubLogsService } from '@/api/hub-logs/hub-logs.service'
+import { hubLogErrorMessage, hubLogsService } from '@/api/hub-logs/hub-logs.service'
 import { HUB_LOG_FILTER_SELECTION_LIMIT, type HubLogDateRange, type HubLogFilterField, type HubLogFilters, type HubLogType } from '@/api/hub-logs/hub-logs.types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -45,10 +45,11 @@ interface DialogProps {
   dates: HubLogDateRange
   filters: HubLogFilters
   userKey?: string
+  history?: boolean
   onApply: (filters: HubLogFilters) => void
 }
 
-export function HubLogFilterDialog({ type, dates, filters, userKey, onApply }: DialogProps) {
+export function HubLogFilterDialog({ type, dates, filters, userKey, history = false, onApply }: DialogProps) {
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<DialogFilters>({})
   const [activeField, setActiveField] = useState<(typeof filterFields)[number]>(filterFields[0])
@@ -134,6 +135,7 @@ export function HubLogFilterDialog({ type, dates, filters, userKey, onApply }: D
                   type={type}
                   dates={dates}
                   userKey={userKey}
+                  history={history}
                   selected={draft[key] ?? []}
                   onToggle={(value) => setDraft((prev) => {
                     const selected = prev[key] ?? []
@@ -154,18 +156,22 @@ export function HubLogFilterDialog({ type, dates, filters, userKey, onApply }: D
   )
 }
 
-function FilterValueList({ field, type, dates, userKey, selected, onToggle }: {
+function FilterValueList({ field, type, dates, userKey, history, selected, onToggle }: {
   field: HubLogFilterField
   type: HubLogType
   dates: HubLogDateRange
   userKey?: string
+  history: boolean
   selected: string[]
   onToggle: (value: string) => void
 }) {
   const options = useInfiniteQuery({
-    queryKey: ['hub-log-filter-options', userKey, type, dates, field],
+    queryKey: ['hub-log-filter-options', history, userKey, type, dates, field],
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) => hubLogsService.listFilterOptions(type, { ...dates, field, after: pageParam }, signal),
+    queryFn: ({ pageParam, signal }) => {
+      const params = { ...dates, field, after: pageParam }
+      return history ? hubLogsService.listFilterOptions(type, params, signal, true) : hubLogsService.listFilterOptions(type, params, signal)
+    },
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     refetchOnWindowFocus: false,
     retry: false,
@@ -193,7 +199,9 @@ function FilterValueList({ field, type, dates, userKey, selected, onToggle }: {
       {options.isPending && <p role="status" className="p-3 text-sm text-muted-foreground">Loading options…</p>}
       {options.isError && (
         <div className="space-y-2 p-3">
-          <p role="alert" className="text-sm text-muted-foreground">Could not load options for this date range.</p>
+          <p role="alert" className="text-sm text-muted-foreground">
+            {history ? hubLogErrorMessage(options.error) : 'Could not load options for this date range.'}
+          </p>
           <Button type="button" size="sm" variant="outline" onClick={() => void (options.isFetchNextPageError ? options.fetchNextPage() : options.refetch())}>Try again</Button>
         </div>
       )}
