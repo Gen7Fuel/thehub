@@ -921,33 +921,50 @@ async function getInventoryOnHandForActiveUPCsAndStation(upcs = [], stationSk) {
  * figures as unavailable instead of treating them as zero.
  * @param {string} stationSk - Station_SK (the location's CSO code)
  * @param {string} upc - item_bk UPC
- * @returns {Promise<{ master: object|null, sales: object|null }>}
+ * Also returns the item's ordering policy (target days of stock and reorder point in days) when one exists.
+ * getScanItemMetricsBatch does the same for up to 500 UPCs of one station in a single round trip.
+ * @returns {Promise<{ master: object|null, sales: object|null, policy: object|null }>}
  */
-async function getScanItemMetrics(stationSk, upc) {
-  if (!stationSk || !upc) throw new Error('Station and UPC are required.');
+async function getScanItemMetricsBatch(stationSk, upcs) {
+  const unique = [...new Set((upcs || []).map(String).filter(Boolean))];
+  if (!stationSk || !unique.length) throw new Error('Station and UPC are required.');
+  if (unique.length > 500) throw new Error('Too many items.');
   const pool = await getPool();
   const request = pool.request();
   request.input('stationSk', sql.VarChar, String(stationSk));
-  request.input('upc', sql.VarChar, String(upc));
+  const params = unique.map((upc, index) => { request.input(`u${index}`, sql.VarChar, upc); return `@u${index}`; }).join(',');
   const result = await request.query(`
-    SELECT TOP (1)
-      [Cost] AS cost,
-      [Negotiated Cost] AS negotiatedCost,
-      [Apply Negotiated Cost from] AS negotiatedFrom,
-      [Apply Negotiated Cost to] AS negotiatedTo,
+    SELECT [UPC] AS upc, [Cost] AS cost, [Negotiated Cost] AS negotiatedCost,
+      [Apply Negotiated Cost from] AS negotiatedFrom, [Apply Negotiated Cost to] AS negotiatedTo,
       [Units in Case] AS unitsInCase
     FROM [CSO].[Master_Item]
-    WHERE [Station_SK] = @stationSk AND [UPC] = @upc;
+    WHERE [Station_SK] = @stationSk AND [UPC] IN (${params});
 
-    SELECT TOP (1)
-      [Date_SK] AS asOfDate,
-      [_Sales - Avg Daily Sales - Last 30 Days] AS avgDailySales
-    FROM [CSO].[SalesInventory]
-    WHERE [Station_SK] = @stationSk AND [UPC] = @upc AND ISNULL([Is Fuel], 0) = 0
-    ORDER BY [Date_SK] DESC, [_Sales - Avg Daily Sales - Last 30 Days] ASC;
+    WITH ranked AS (
+      SELECT [UPC] AS upc, [Date_SK] AS asOfDate, [_Sales - Avg Daily Sales - Last 30 Days] AS avgDailySales,
+        ROW_NUMBER() OVER (PARTITION BY [UPC] ORDER BY [Date_SK] DESC, [_Sales - Avg Daily Sales - Last 30 Days] ASC) AS rn
+      FROM [CSO].[SalesInventory]
+      WHERE [Station_SK] = @stationSk AND [UPC] IN (${params}) AND ISNULL([Is Fuel], 0) = 0
+    )
+    SELECT upc, asOfDate, avgDailySales FROM ranked WHERE rn = 1;
+
+    WITH ranked AS (
+      SELECT [UPC] AS upc, [TargetStock] AS targetStock, [ROP] AS reorderPoint,
+        ROW_NUMBER() OVER (PARTITION BY [UPC] ORDER BY [TargetStock] ASC) AS rn
+      FROM [CSO].[Ordering_Policy]
+      WHERE CAST([Station_SK] AS bigint) = TRY_CAST(@stationSk AS bigint) AND [UPC] IN (${params})
+    )
+    SELECT upc, targetStock, reorderPoint FROM ranked WHERE rn = 1;
   `);
-  const [masterRows = [], salesRows = []] = result.recordsets || [];
-  return { master: masterRows[0] ?? null, sales: salesRows[0] ?? null };
+  const [masterRows = [], salesRows = [], policyRows = []] = result.recordsets || [];
+  const byUpc = rows => new Map(rows.map(row => [String(row.upc).trim(), row]));
+  const master = byUpc(masterRows); const sales = byUpc(salesRows); const policy = byUpc(policyRows);
+  return Object.fromEntries(unique.map(upc => [upc, { master: master.get(upc) ?? null, sales: sales.get(upc) ?? null, policy: policy.get(upc) ?? null }]));
+}
+
+async function getScanItemMetrics(stationSk, upc) {
+  const all = await getScanItemMetricsBatch(stationSk, [upc]);
+  return all[String(upc)];
 }
 
 /**
@@ -2332,6 +2349,7 @@ module.exports = {
   getLatestCsoVendorsList,
   getCoreMarkPriceBookByUPCs,
   getScanItemMetrics,
+  getScanItemMetricsBatch,
   getFuelSalesRollupReportRange,
   getFuelSalesTransactions25June
 };

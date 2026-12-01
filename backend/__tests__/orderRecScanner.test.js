@@ -3,9 +3,10 @@ import express from 'express'
 import { createServer } from 'node:http'
 import knex from 'knex'
 import { createOrderRecScanRouter } from '../routes/orderRecScanRoutes.js'
-import { validateBarcode, validateScanLines, buildScanCategories, requireStoreAccess, lookupScanItem, ensureVendorAssigned, computeScanMetrics, withScanMetrics } from '../services/orderRecScanner.js'
+import { validateBarcode, validateScanLines, buildScanCategories, requireStoreAccess, lookupScanItem, ensureVendorAssigned, computeScanMetrics, computeOrderLimit, findOrderLimitViolations, withScanMetrics } from '../services/orderRecScanner.js'
 
-const permissionMap = new Map([['orderRec', 42], ['orderRec.scanToOrder', 43]])
+const permissionMap = new Map([['orderRec', 42], ['orderRec.scanToOrder', 43], ['orderRec.workflow', 44]])
+const headOffice = () => ({ ...user(), role: { permissionsArray: [{ permId: 42, value: true }, { permId: 43, value: true }, { permId: 44, value: true }] } })
 const user = () => ({ stationName: 'Rankin', email: 'store@example.com', role: { permissionsArray: [{ permId: 42, value: true }, { permId: 43, value: true }] } })
 const row = { id: 7, gtin: '00012345678905', upc: '12345678905', upc_barcode: '012345678905',
   description: 'Coffee', category_id: 100, on_hand_qty: '12.5000', pk_in_crt: 6, crt_in_case: 4, active: true, last_inv_date: '2026-10-26' }
@@ -115,16 +116,78 @@ describe('scan screen figures: case quantity, cost and days on hand', () => {
   })
 })
 
+describe('ordering limit: target days of stock', () => {
+  // 3 units a day, 28 days of target stock, cases of 24
+  const limit = (over = {}) => computeOrderLimit({ onHandQty: 30, caseQuantity: 24, avgDailySales: 3, policy: { targetStock: 28, reorderPoint: 14 }, ...over })
+
+  it('allows the whole cases that fit between what is on hand and the target days of stock', () => {
+    // target 84 units - 30 on hand = 54 units = 2.25 cases -> 2
+    expect(limit()).toEqual({ maxCases: 2, targetDays: 28, reorderPointDays: 14, minimumOneCase: false })
+  })
+  it('rounds down and is not fooled by floating point at an exact fit', () => {
+    expect(limit({ onHandQty: 12 }).maxCases).toBe(3) // 72 units = exactly 3 cases
+    expect(limit({ onHandQty: 13 }).maxCases).toBe(2) // 71 units = 2.96 cases
+    expect(limit({ onHandQty: '30.0000' }).maxCases).toBe(2)
+  })
+  it('allows nothing when at or above target and not below the reorder point', () => {
+    expect(limit({ onHandQty: 90 })).toMatchObject({ maxCases: 0, minimumOneCase: false })
+    expect(limit({ onHandQty: 45, caseQuantity: 100 })).toMatchObject({ maxCases: 0 }) // 15 days on hand, above the 14-day reorder point
+  })
+  it('allows one case when one case would be too many but the item is below its reorder point', () => {
+    // 3/day x 28 = 84 units target, case of 100, 10 on hand = 3.3 days, below the 14-day reorder point
+    expect(limit({ onHandQty: 10, caseQuantity: 100 })).toMatchObject({ maxCases: 1, minimumOneCase: true })
+    expect(limit({ onHandQty: 0, caseQuantity: 100 })).toMatchObject({ maxCases: 1, minimumOneCase: true })
+    expect(limit({ onHandQty: 10, caseQuantity: 100, policy: { targetStock: 28, reorderPoint: null } })).toMatchObject({ maxCases: 0 })
+  })
+  it('treats negative on hand as nothing on hand', () => {
+    expect(limit({ onHandQty: -5 }).maxCases).toBe(3) // 84 units = 3.5 cases
+  })
+  it.each([
+    ['no policy', { policy: null }],
+    ['no target', { policy: { targetStock: null, reorderPoint: 14 } }],
+    ['zero target', { policy: { targetStock: 0, reorderPoint: 14 } }],
+    ['no sales data', { avgDailySales: null }],
+    ['no recent sales', { avgDailySales: 0 }],
+    ['unknown on hand', { onHandQty: null }],
+    ['unknown case size', { caseQuantity: null }],
+  ])('leaves the item unlimited with %s', (_name, over) => {
+    expect(limit(over)).toBeNull()
+  })
+  it('is part of the scan figures only when its inputs exist', () => {
+    const today = new Date('2026-12-01T15:00:00Z')
+    const base = { onHandQty: 30, packsPerCarton: 6, cartonsPerCase: 4, master: { cost: '2', unitsInCase: '24' }, sales: { asOfDate: '20261130', avgDailySales: 3 }, today }
+    expect(computeScanMetrics({ ...base, policy: { targetStock: 28, reorderPoint: 14 } }).orderLimit).toMatchObject({ maxCases: 2 })
+    expect(computeScanMetrics(base).orderLimit).toBeNull()
+  })
+  it('finds lines above their limit from server data and ignores unlimited ones', () => {
+    const rows = [row, { ...row, id: 8, upc: '99999999999', gtin: '00099999999999', upc_barcode: '099999999999', description: 'Tea' }]
+    const found = {
+      '12345678905': { master: null, sales: { asOfDate: new Date().toISOString().slice(0, 10).replaceAll('-', ''), avgDailySales: 2.5 }, policy: { targetStock: 28, reorderPoint: 14 } },
+      '99999999999': { master: null, sales: null, policy: null },
+    }
+    expect(findOrderLimitViolations(rows, [{ id: 7, quantity: 2 }, { id: 8, quantity: 500 }], found)).toEqual([])
+    expect(findOrderLimitViolations(rows, [{ id: 7, quantity: 3 }, { id: 8, quantity: 500 }], found))
+      .toEqual([{ id: 7, itemName: 'Coffee', quantity: 3, maxCases: 2, targetDays: 28 }])
+    expect(findOrderLimitViolations(rows, [{ id: 7, quantity: 99 }], null)).toEqual([])
+  })
+})
+
 describe('scan endpoints (HTTP, isolated database dependencies)', () => {
-  let server, baseUrl, currentUser, rows, location, lookupFailed, db, createOrderRec, getScanItemMetrics
+  let server, baseUrl, currentUser, rows, location, lookupFailed, db, createOrderRec, getScanItemMetrics, getScanItemMetricsBatch
   beforeEach(async () => {
     currentUser = user()
     rows = [row]
     location = { _id: 'location-1', csoCode: '30900' }
     lookupFailed = false
+    const today = () => new Date().toISOString().slice(0, 10).replaceAll('-', '')
+    // 2.5 a day, 28 target days, 12.5 on hand, cases of 24: (70 - 12.5) / 24 = 2.4 -> at most 2 cases
     getScanItemMetrics = vi.fn(async () => ({
       master: { cost: '2.00', negotiatedCost: null, unitsInCase: '24' },
-      sales: { asOfDate: new Date().toISOString().slice(0, 10).replaceAll('-', ''), avgDailySales: 2.5 },
+      sales: { asOfDate: today(), avgDailySales: 2.5 },
+      policy: { targetStock: 28, reorderPoint: 14 },
+    }))
+    getScanItemMetricsBatch = vi.fn(async () => ({
+      '12345678905': { master: { cost: '2.00', unitsInCase: '24' }, sales: { asOfDate: today(), avgDailySales: 2.5 }, policy: { targetStock: 28, reorderPoint: 14 } },
     }))
     db = vi.fn(() => {
       const builder = {
@@ -151,6 +214,7 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
       getPermissionMap: () => permissionMap,
       createOrderRec,
       getScanItemMetrics,
+      getScanItemMetricsBatch,
     }))
     server = createServer(app)
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -175,6 +239,38 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     // the item book key (upc), not the barcode shown on screen (upc_barcode)
     expect(getScanItemMetrics).toHaveBeenCalledWith('30900', '12345678905')
     expect(await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()).not.toHaveProperty('itemBookUpc')
+  })
+  it('tells the screen the most cases that may be ordered', async () => {
+    const body = await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()
+    expect(body.orderLimit).toEqual({ maxCases: 2, targetDays: 28, reorderPointDays: 14, minimumOneCase: false })
+    getScanItemMetrics.mockResolvedValue({ master: null, sales: null, policy: null })
+    expect((await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()).orderLimit).toBeNull()
+  })
+  it('stops a store from saving more than the limit, naming the item and the maximum', async () => {
+    const response = await post({ site: 'Rankin', items: [{ id: 7, quantity: 3 }] })
+    expect(response.status).toBe(409)
+    expect((await response.json()).message).toMatch(/Over the ordering limit: Coffee \(maximum 2 cases, you entered 3\).*head office/)
+    expect(createOrderRec).not.toHaveBeenCalled()
+    expect((await post({ site: 'Rankin', items: [{ id: 7, quantity: 2 }] })).status).toBe(201)
+  })
+  it('lets head office order past the limit and records the override', async () => {
+    currentUser = headOffice()
+    const response = await post({ site: 'Rankin', items: [{ id: 7, quantity: 5 }] })
+    expect(response.status).toBe(201)
+    expect(createOrderRec.mock.calls[0][0].orderRecLimitOverrides).toEqual([{ id: 7, itemName: 'Coffee', quantity: 5, maxCases: 2, targetDays: 28 }])
+  })
+  it('does not limit items without a policy, or an order when the reporting database is unavailable', async () => {
+    getScanItemMetricsBatch.mockResolvedValue({ '12345678905': { master: null, sales: null, policy: null } })
+    expect((await post({ site: 'Rankin', items: [{ id: 7, quantity: 50 }] })).status).toBe(201)
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    getScanItemMetricsBatch.mockRejectedValue(new Error('SQL down'))
+    expect((await post({ site: 'Rankin', items: [{ id: 7, quantity: 50 }] })).status).toBe(201)
+    quiet.mockRestore()
+  })
+  it('asks the reporting database once for the whole order, using the store CSO code and item book keys', async () => {
+    await post({ site: 'Rankin', items: [{ id: 7, quantity: 1 }] })
+    expect(getScanItemMetricsBatch).toHaveBeenCalledTimes(1)
+    expect(getScanItemMetricsBatch).toHaveBeenCalledWith('30900', ['12345678905'])
   })
   it('still returns the item, with the new figures unavailable, when the reporting database fails', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
