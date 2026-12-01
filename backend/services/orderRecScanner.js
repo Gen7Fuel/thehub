@@ -87,7 +87,26 @@ function effectiveUnitCost(master, today) {
   return positive(master?.cost);
 }
 
-function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master, sales, today = new Date() }) {
+// The most a store may order: enough cases to reach the item's target days of stock (CSO.Ordering_Policy
+// TargetStock) at the 30-day average sales rate, counting what is already on hand. Whole cases, rounded down.
+// If rounding down leaves nothing but the item is below its reorder point, one case is still allowed so a
+// slow seller with a large case can never get stuck. No policy, no sales, no on-hand or no case size: no limit.
+function computeOrderLimit({ onHandQty, caseQuantity, avgDailySales, policy }) {
+  const targetDays = positive(policy?.targetStock);
+  const onHandKnown = onHandQty != null && onHandQty !== '' && Number.isFinite(Number(onHandQty));
+  if (!targetDays || !onHandKnown || !caseQuantity || !(avgDailySales > 0)) return null;
+  const onHand = Math.max(0, Number(onHandQty));
+  const reorderPointDays = positive(policy?.reorderPoint);
+  let maxCases = Math.max(0, Math.floor((targetDays * avgDailySales - onHand) / caseQuantity + 1e-9));
+  let minimumOneCase = false;
+  if (maxCases === 0 && reorderPointDays && onHand / avgDailySales < reorderPointDays) {
+    maxCases = 1;
+    minimumOneCase = true;
+  }
+  return { maxCases: Math.min(maxCases, 99999), targetDays, reorderPointDays, minimumOneCase };
+}
+
+function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master, sales, policy, today = new Date() }) {
   const packed = positive(packsPerCarton) && positive(cartonsPerCase) ? Number(packsPerCarton) * Number(cartonsPerCase) : null;
   const caseQuantity = packed ?? positive(master?.unitsInCase);
   const unitCost = effectiveUnitCost(master, today);
@@ -124,7 +143,31 @@ function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master,
     avgDailySales: avgDailySales == null ? null : round(avgDailySales, 2),
     noRecentSales,
     salesAsOf,
+    orderLimit: computeOrderLimit({ onHandQty, caseQuantity, avgDailySales, policy }),
   };
+}
+
+// Head office (the people who assign vendors) may order past the limit.
+function canOverrideOrderLimit(user, permissionMap) {
+  try { requireOrderRecPermission(user, permissionMap, 'orderRec.workflow'); return true; } catch { return false; }
+}
+
+// Lines whose case quantity is above their limit, worked out again from server data at save time.
+function findOrderLimitViolations(rows, lines, metricsByUpc, today = new Date()) {
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const violations = [];
+  for (const line of lines) {
+    const row = byId.get(line.id);
+    if (!row) continue;
+    const { itemBookUpc, ...item } = scanItem(row);
+    const found = metricsByUpc?.[String(itemBookUpc)];
+    if (!found) continue;
+    const { orderLimit } = computeScanMetrics({ ...item, master: found.master, sales: found.sales, policy: found.policy, today });
+    if (orderLimit && line.quantity > orderLimit.maxCases) {
+      violations.push({ id: line.id, itemName: item.itemName, quantity: line.quantity, maxCases: orderLimit.maxCases, targetDays: orderLimit.targetDays });
+    }
+  }
+  return violations;
 }
 
 // Reporting-database trouble must never stop a scan: the figures just show as unavailable.
@@ -134,11 +177,11 @@ async function withScanMetrics(scanned, { stationSk, getMetrics, timeoutMs = 400
   if (!stationSk || typeof getMetrics !== 'function') return { ...item, ...unavailable };
   let timer;
   try {
-    const { master, sales } = await Promise.race([
+    const { master, sales, policy } = await Promise.race([
       getMetrics(String(stationSk), String(itemBookUpc ?? item.upc)),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Scan metrics timed out')), timeoutMs); }),
     ]);
-    return { ...item, ...computeScanMetrics({ ...item, master, sales, today }), metricsAvailable: true };
+    return { ...item, ...computeScanMetrics({ ...item, master, sales, policy, today }), metricsAvailable: true };
   } catch (err) {
     console.error('Order rec scan metrics unavailable:', err.message);
     return { ...item, ...unavailable };
@@ -197,4 +240,4 @@ function ensureVendorAssigned(orderRec, updates) {
   }
 }
 
-module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned };
+module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, computeOrderLimit, canOverrideOrderLimit, findOrderLimitViolations, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned };
