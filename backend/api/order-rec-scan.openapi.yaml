@@ -52,6 +52,12 @@ paths:
         Items removed from the store are rejected. Unknown packing is stored as
         zero units per case; case quantities are preserved. This endpoint is not
         idempotent: if a response is lost after saving, check List before retrying.
+
+        Ordering limit: each quantity is checked again on the server against the item's
+        orderLimit (see ScanItem). A line above its limit is refused with 409 unless the
+        user has orderRec.workflow (head office), in which case it is saved and the
+        override is recorded in the change log. If the reporting database cannot be read
+        within 8 seconds the limit cannot be checked and the order is allowed (logged).
       requestBody:
         required: true
         content:
@@ -92,7 +98,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Store not found }
-        '409': { description: Item removed from this store or product codes are missing or duplicated }
+        '409': { description: Item removed from this store, product codes are missing or duplicated, or a quantity is over the item's ordering limit (store users only) }
         '500': { description: Creation failed; draft should be retained }
   /api/order-rec/{id}/vendor:
     patch:
@@ -151,3 +157,52 @@ components:
         lastInventoryDate: { type: string, nullable: true }
         imageUrl: { type: string, nullable: true }
         active: { type: boolean }
+        metricsAvailable:
+          type: boolean
+          description: >-
+            False when the reporting database could not be read within 4 seconds. The item is still
+            returned and the figures below are null (case quantity falls back to the item book packing).
+        caseQuantity:
+          type: number
+          nullable: true
+          description: Units per case. Item book packs per carton x cartons per case; otherwise the reporting database Units in Case.
+        unitCost:
+          type: number
+          nullable: true
+          description: >-
+            Cost of one unit (CAD). The negotiated cost while its date window includes today, otherwise
+            the item book cost. Null when missing or not above zero.
+        caseCost:
+          type: number
+          nullable: true
+          description: unitCost x caseQuantity, rounded to cents. Null when either is unknown.
+        daysOnHand:
+          type: number
+          nullable: true
+          description: >-
+            onHandQty divided by avgDailySales, one decimal. 0 when nothing is on hand. Null when on hand
+            or sales is unknown, or when nothing sold in the last 30 days (see noRecentSales).
+        avgDailySales:
+          type: number
+          nullable: true
+          description: Average units sold per day over the last 30 days, from the latest sales row for this store and item.
+        noRecentSales:
+          type: boolean
+          description: True when the item sold nothing in the last 30 days (or has no sales history), so days on hand is not meaningful.
+        salesAsOf:
+          type: string
+          nullable: true
+          description: Date (YYYY-MM-DD) of the sales row used for avgDailySales.
+        orderLimit:
+          type: object
+          nullable: true
+          description: >-
+            Most cases a store may order, from the item's target days of stock (CSO.Ordering_Policy
+            TargetStock): whole cases that fit under targetDays x avgDailySales minus onHandQty, rounded down.
+            If that is 0 but the item is below its reorder point, 1 case is allowed (minimumOneCase).
+            Null (no limit) when there is no policy, no recent sales, unknown on-hand or unknown case size.
+          properties:
+            maxCases: { type: integer, minimum: 0 }
+            targetDays: { type: number }
+            reorderPointDays: { type: number, nullable: true }
+            minimumOneCase: { type: boolean }
