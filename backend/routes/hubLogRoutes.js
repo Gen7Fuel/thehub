@@ -3,16 +3,20 @@ const { Types } = require('mongoose');
 const AccessLog = require('../models/AccessLog');
 const ChangeLog = require('../models/ChangeLog');
 const { requirePermission } = require('../utils/requirePermission');
+const { HubLogArchiveError, MAX_ARCHIVE_DAYS, scanArchivedHubLogs } = require('../services/hubLogArchiveReader');
 
 const PERMISSION = 'settings.hubLogs';
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const MAX_HISTORY_PAGE_BYTES = 8 * 1024 * 1024;
 const OPTION_PAGE_SIZE = 50;
 const MAX_FILTER_SELECTIONS = 20;
 const QUERY_TIMEOUT_MS = 5_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOG_FIELDS = '_id eventId eventType createdAt userId username role locationId locationName site action resourceType resourceId success statusCode message source method path ip userAgent requestId correlationId';
 const CHANGE_FIELDS = 'resourceIds resourceStore changes changeSummary changesTruncated bulk';
+const PROJECTIONS = { access: LOG_FIELDS, change: `${LOG_FIELDS} ${CHANGE_FIELDS}` };
+const RESPONSE_FIELDS = Object.fromEntries(Object.entries(PROJECTIONS).map(([type, fields]) => [type, fields.split(' ')]));
 const SENSITIVE_FIELD = /password|token|authorization|secret|managercode|pushoveruserkey|fleetcardnumber|api[_-]?key/i;
 const OPTION_FIELDS = {
   sites: { keys: ['site', 'locationName'], maxLength: 150 },
@@ -41,10 +45,15 @@ function parseUtcDay(value, name) {
   return date;
 }
 
-function readDateRange(query) {
+function readCalendarRange(query) {
   const from = parseUtcDay(readText(query, 'from'), 'from');
   const to = parseUtcDay(readText(query, 'to'), 'to');
   if (from && to && from > to) throw new Error('Start date must be on or before the end date.');
+  return { from, to };
+}
+
+function readDateRange(query) {
+  const { from, to } = readCalendarRange(query);
   if (!from && !to) return {};
 
   const createdAt = {};
@@ -180,12 +189,17 @@ function parseOptionCursor(cursor, field, config) {
   return readOptionValue(value, field, config);
 }
 
-function buildOptionsQuery(query) {
+function readOptionRequest(query) {
   const field = readText(query, 'field');
   if (!Object.hasOwn(OPTION_FIELDS, field)) throw new Error('Unknown log filter field.');
   const config = OPTION_FIELDS[field];
   const cursor = readText(query, 'after', 2_000);
   const after = cursor ? parseOptionCursor(cursor, field, config) : undefined;
+  return { field, config, after };
+}
+
+function buildOptionsQuery(query) {
+  const { field, config, after } = readOptionRequest(query);
   const sourceFields = config.keys.map(key => `$${key}`);
   const matchValue = config.numeric
     ? { $type: 'number', $gte: 100, $lte: 599 }
@@ -230,10 +244,162 @@ function redactChangeDetails(value) {
   ]));
 }
 
+function formatLogEntry(entry, type) {
+  const result = {};
+  for (const field of RESPONSE_FIELDS[type]) {
+    if (Object.hasOwn(entry, field)) result[field] = entry[field];
+  }
+  if (typeof result.path === 'string') result.path = result.path.split('?')[0];
+  else delete result.path;
+  if (type === 'change') {
+    result.changes = redactChangeDetails(result.changes);
+    result.bulk = redactChangeDetails(result.bulk);
+  }
+  return result;
+}
+
+function readLiveEdge(model, direction) {
+  return model.findOne({ createdAt: { $type: 'date' } })
+    .sort({ createdAt: direction, _id: direction })
+    .select('createdAt')
+    .maxTimeMS(QUERY_TIMEOUT_MS)
+    .lean();
+}
+
+function utcDayLabel(value) {
+  return value.toISOString().slice(0, 10);
+}
+
+function lastHistoricalDay(oldest, now) {
+  const boundary = new Date(Math.min(oldest?.createdAt?.getTime() ?? Infinity, now.getTime()));
+  boundary.setUTCHours(0, 0, 0, 0);
+  return new Date(boundary.getTime() - DAY_MS);
+}
+
+async function readLiveRange(model, now, knownOldest) {
+  const [oldest, newest] = await Promise.all([
+    knownOldest === undefined ? readLiveEdge(model, 1) : knownOldest,
+    readLiveEdge(model, -1),
+  ]);
+  return {
+    liveFrom: oldest ? utcDayLabel(oldest.createdAt) : null,
+    liveTo: newest ? utcDayLabel(newest.createdAt) : null,
+    historicalThrough: utcDayLabel(lastHistoricalDay(oldest, now)),
+  };
+}
+
+function readHistoricalRange(query) {
+  const dates = readCalendarRange(query);
+  if (!dates.from || !dates.to) throw new Error('Select a start and end date for Historical Logs.');
+  if (dates.to.getTime() - dates.from.getTime() >= MAX_ARCHIVE_DAYS * DAY_MS) {
+    throw new Error(`Select at most ${MAX_ARCHIVE_DAYS} UTC calendar days for Historical Logs.`);
+  }
+  return dates;
+}
+
+function matchesValue(value, expected) {
+  if (expected instanceof RegExp) return typeof value === 'string' && expected.test(value);
+  if (expected instanceof Types.ObjectId) return value === expected.toHexString();
+  if (expected instanceof Date) return value instanceof Date && value.getTime() === expected.getTime();
+  if (typeof expected !== 'object' || expected === null) return value === expected;
+
+  // The conditions here come only from the shared, validated log filter builder.
+  if ('$in' in expected) {
+    const values = Array.isArray(value) ? value : [value];
+    return values.some(item => expected.$in.some(candidate => matchesValue(item, candidate)));
+  }
+  return Object.entries(expected).every(([comparison, operand]) => {
+    const comparable = operand instanceof Types.ObjectId ? operand.toHexString() : operand;
+    if (comparison === '$lt') return value < comparable;
+    if (comparison === '$lte') return value <= comparable;
+    if (comparison === '$gt') return value > comparable;
+    if (comparison === '$gte') return value >= comparable;
+    return false;
+  });
+}
+
+function matchesLogFilter(entry, filter) {
+  return Object.entries(filter).every(([key, expected]) => {
+    if (key === '$and') return expected.every(condition => matchesLogFilter(entry, condition));
+    if (key === '$or') return expected.some(condition => matchesLogFilter(entry, condition));
+    return matchesValue(entry[key], expected);
+  });
+}
+
+function compareValues(a, b) {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function addToSortedPage(items, item, compare, maxSize) {
+  if (items.length === maxSize && compare(item, items.at(-1)) > 0) return;
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (compare(items[mid], item) < 0) low = mid + 1;
+    else high = mid;
+  }
+  if (low < items.length && compare(items[low], item) === 0) return;
+  items.splice(low, 0, item);
+  if (items.length > maxSize) items.pop();
+}
+
+function createHistoryPage(type, { filter, limit, sortDirection }) {
+  const entries = [];
+  const compare = (a, b) => sortDirection * (a.createdAt - b.createdAt || compareValues(a._id, b._id));
+  return {
+    onRecord(raw) {
+      const entry = { ...raw, createdAt: new Date(raw.createdAt) };
+      if (matchesLogFilter(entry, filter)) addToSortedPage(entries, entry, compare, limit + 1);
+    },
+    result(availableDays) {
+      const logs = [];
+      let pageBytes = 0;
+      for (const entry of entries.slice(0, limit)) {
+        const row = formatLogEntry(entry, type);
+        const size = Buffer.byteLength(JSON.stringify(row)) + 1;
+        if (size > MAX_HISTORY_PAGE_BYTES) {
+          if (logs.length) break;
+          throw new HubLogArchiveError(422, 'An archived log entry is too large to display.');
+        }
+        if (pageBytes + size > MAX_HISTORY_PAGE_BYTES) break;
+        logs.push(row);
+        pageBytes += size;
+      }
+      return { logs, nextCursor: entries.length > logs.length ? encodeCursor(logs.at(-1)) : null, availableDays };
+    },
+  };
+}
+
+function createHistoricalOptions({ field, config, after }) {
+  const options = [];
+  return {
+    onRecord(entry) {
+      for (const key of config.keys) {
+        const value = entry[key];
+        const valid = config.numeric
+          ? Number.isInteger(value) && value >= 100 && value <= 599
+          : typeof value === 'string' && value.length <= config.maxLength && value.trim() && !value.includes('\0');
+        if (valid && (after === undefined || value > after)) {
+          addToSortedPage(options, value, compareValues, OPTION_PAGE_SIZE + 1);
+        }
+      }
+    },
+    result() {
+      const values = options.slice(0, OPTION_PAGE_SIZE).map(String);
+      return { values, nextCursor: options.length > OPTION_PAGE_SIZE ? encodeOptionCursor(field, values.at(-1)) : null };
+    },
+  };
+}
+
 function createHubLogRouter({
   accessLog = AccessLog,
   changeLog = ChangeLog,
   readPermissionMap,
+  readArchive = scanArchivedHubLogs,
+  now = () => new Date(),
 } = {}) {
   const router = express.Router();
   const models = new Map([['access', accessLog], ['change', changeLog]]);
@@ -243,6 +409,73 @@ function createHubLogRouter({
     res.set('Cache-Control', 'private, no-store');
     next();
   });
+  router.get('/:type/range', checkPermission, async (req, res) => {
+    const model = models.get(req.params.type);
+    if (!model) return res.status(404).json({ message: 'Unknown log type.' });
+
+    try {
+      return res.json(await readLiveRange(model, now()));
+    } catch (error) {
+      return sendLogQueryError(res, error);
+    }
+  });
+
+  function historyHandler(makePage, { includeLiveRanges = false } = {}) {
+    return async (req, res) => {
+      const { type } = req.params;
+      const model = models.get(type);
+      if (!model) return res.status(404).json({ message: 'Unknown log type.' });
+
+      let range;
+      let page;
+      try {
+        range = readHistoricalRange(req.query);
+        page = makePage(req.query, type);
+      } catch (error) {
+        return res.status(400).json({ message: error.message });
+      }
+
+      const controller = new AbortController();
+      const disconnect = () => controller.abort();
+      res.once('close', disconnect);
+      try {
+        const oldest = await readLiveEdge(model, 1);
+        if (controller.signal.aborted) return;
+        const checkedAt = now();
+        const historicalThrough = lastHistoricalDay(oldest, checkedAt);
+        if (range.to > historicalThrough) {
+          return res.status(400).json({ message: `Historical Logs are available through ${utcDayLabel(historicalThrough)} UTC.` });
+        }
+
+        const { availableDays } = await readArchive({ type, ...range, signal: controller.signal, onRecord: page.onRecord });
+        if (controller.signal.aborted) return;
+        const result = page.result(availableDays);
+        if (includeLiveRanges) {
+          const [access, change] = await Promise.all([
+            readLiveRange(accessLog, checkedAt, type === 'access' ? oldest : undefined),
+            readLiveRange(changeLog, checkedAt, type === 'change' ? oldest : undefined),
+          ]);
+          result.liveRanges = { access, change };
+        }
+        if (!controller.signal.aborted) return res.json(result);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof HubLogArchiveError) {
+          return res.status(error.statusCode).json({ message: error.message });
+        }
+        return sendLogQueryError(res, error);
+      } finally {
+        res.off('close', disconnect);
+      }
+    };
+  }
+
+  router.get('/:type/history/filter-options', checkPermission, historyHandler(query => createHistoricalOptions(readOptionRequest(query))));
+  router.get('/:type/history', checkPermission, historyHandler(
+    (query, type) => createHistoryPage(type, buildLogQuery(query, type === 'change')),
+    { includeLiveRanges: true },
+  ));
+
   router.get('/:type/filter-options', checkPermission, async (req, res) => {
     const model = models.get(req.params.type);
     if (!model) return res.status(404).json({ message: 'Unknown log type.' });
@@ -280,21 +513,13 @@ function createHubLogRouter({
 
     try {
       const { filter, limit, sortDirection } = options;
-      const projection = isChangeLog ? `${LOG_FIELDS} ${CHANGE_FIELDS}` : LOG_FIELDS;
       const entries = await model.find(filter)
-        .select(projection)
+        .select(PROJECTIONS[req.params.type])
         .sort({ createdAt: sortDirection, _id: sortDirection })
         .limit(limit + 1)
         .maxTimeMS(QUERY_TIMEOUT_MS)
         .lean();
-      const logs = entries.slice(0, limit).map((entry) => ({
-        ...entry,
-        path: entry.path?.split('?')[0],
-        ...(isChangeLog && {
-          changes: redactChangeDetails(entry.changes),
-          bulk: redactChangeDetails(entry.bulk),
-        }),
-      }));
+      const logs = entries.slice(0, limit).map(entry => formatLogEntry(entry, req.params.type));
       return res.json({
         logs,
         nextCursor: entries.length > limit ? encodeCursor(logs.at(-1)) : null,

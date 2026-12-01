@@ -22,6 +22,25 @@ export interface HubLogQuery extends HubLogFilters, HubLogDateRange {
   limit: number
 }
 
+export type HubLogRelatedFilter = Pick<HubLogQuery, 'requestId' | 'resourceId' | 'resourceType'>
+
+export interface HubLogHistorySearch extends HubLogDateRange {
+  tab?: 'history'
+  logType?: HubLogType
+  sort?: HubLogSort
+}
+
+export interface HubLogRange {
+  liveFrom: string | null
+  liveTo: string | null
+  historicalThrough: string
+}
+
+export interface HubLogHistoryQuery extends HubLogQuery {
+  from: string
+  to: string
+}
+
 export interface HubLogFilterOptionsQuery extends HubLogDateRange {
   field: HubLogFilterField
   after?: string
@@ -65,4 +84,9 @@ export interface HubLogEntry {
 export interface HubLogPage {
   logs: HubLogEntry[]
   nextCursor: string | null
+}
+
+export interface HubLogHistoryPage extends HubLogPage {
+  availableDays: string[]
+  liveRanges: Record<HubLogType, HubLogRange>
 }
