@@ -151,3 +151,39 @@ components:
         lastInventoryDate: { type: string, nullable: true }
         imageUrl: { type: string, nullable: true }
         active: { type: boolean }
+        metricsAvailable:
+          type: boolean
+          description: >-
+            False when the reporting database could not be read within 4 seconds. The item is still
+            returned and the figures below are null (case quantity falls back to the item book packing).
+        caseQuantity:
+          type: number
+          nullable: true
+          description: Units per case. Item book packs per carton x cartons per case; otherwise the reporting database Units in Case.
+        unitCost:
+          type: number
+          nullable: true
+          description: >-
+            Cost of one unit (CAD). The negotiated cost while its date window includes today, otherwise
+            the item book cost. Null when missing or not above zero.
+        caseCost:
+          type: number
+          nullable: true
+          description: unitCost x caseQuantity, rounded to cents. Null when either is unknown.
+        daysOnHand:
+          type: number
+          nullable: true
+          description: >-
+            onHandQty divided by avgDailySales, one decimal. 0 when nothing is on hand. Null when on hand
+            or sales is unknown, or when nothing sold in the last 30 days (see noRecentSales).
+        avgDailySales:
+          type: number
+          nullable: true
+          description: Average units sold per day over the last 30 days, from the latest sales row for this store and item.
+        noRecentSales:
+          type: boolean
+          description: True when the item sold nothing in the last 30 days (or has no sales history), so days on hand is not meaningful.
+        salesAsOf:
+          type: string
+          nullable: true
+          description: Date (YYYY-MM-DD) of the sales row used for avgDailySales.

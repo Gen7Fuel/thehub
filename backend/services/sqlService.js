@@ -916,6 +916,41 @@ async function getInventoryOnHandForActiveUPCsAndStation(upcs = [], stationSk) {
 }
 
 /**
+ * Read-only figures for the Scan to Order screen: the item book cost and the latest 30-day average
+ * daily unit sales for one item at one station. Errors are thrown so the caller can show the
+ * figures as unavailable instead of treating them as zero.
+ * @param {string} stationSk - Station_SK (the location's CSO code)
+ * @param {string} upc - item_bk UPC
+ * @returns {Promise<{ master: object|null, sales: object|null }>}
+ */
+async function getScanItemMetrics(stationSk, upc) {
+  if (!stationSk || !upc) throw new Error('Station and UPC are required.');
+  const pool = await getPool();
+  const request = pool.request();
+  request.input('stationSk', sql.VarChar, String(stationSk));
+  request.input('upc', sql.VarChar, String(upc));
+  const result = await request.query(`
+    SELECT TOP (1)
+      [Cost] AS cost,
+      [Negotiated Cost] AS negotiatedCost,
+      [Apply Negotiated Cost from] AS negotiatedFrom,
+      [Apply Negotiated Cost to] AS negotiatedTo,
+      [Units in Case] AS unitsInCase
+    FROM [CSO].[Master_Item]
+    WHERE [Station_SK] = @stationSk AND [UPC] = @upc;
+
+    SELECT TOP (1)
+      [Date_SK] AS asOfDate,
+      [_Sales - Avg Daily Sales - Last 30 Days] AS avgDailySales
+    FROM [CSO].[SalesInventory]
+    WHERE [Station_SK] = @stationSk AND [UPC] = @upc AND ISNULL([Is Fuel], 0) = 0
+    ORDER BY [Date_SK] DESC, [_Sales - Avg Daily Sales - Last 30 Days] ASC;
+  `);
+  const [masterRows = [], salesRows = []] = result.recordsets || [];
+  return { master: masterRows[0] ?? null, sales: salesRows[0] ?? null };
+}
+
+/**
  * Batch-fetches UOM and MOQ data from the CoreMark price book view for a list
  * of 14-digit UPCs, keyed by UPC for O(1) lookup.
  * @param {string[]} upcs - 14-digit UPC strings
@@ -2296,6 +2331,7 @@ module.exports = {
   getFuelSalesRollupReport,
   getLatestCsoVendorsList,
   getCoreMarkPriceBookByUPCs,
+  getScanItemMetrics,
   getFuelSalesRollupReportRange,
   getFuelSalesTransactions25June
 };
