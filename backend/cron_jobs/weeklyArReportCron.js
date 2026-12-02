@@ -1,4 +1,5 @@
 const cron = require('../runtime/scheduler').forModule('weeklyArReportCron');
+const { cronLog } = require('../runtime/cronRunContext');
 const fs = require("fs");
 const path = require("path");
 const archiver = require("archiver");
@@ -93,6 +94,7 @@ async function sendWeeklyArReport() {
   const startDate = today.minus({ days: 8 }).toISODate(); // last Monday
   const endDate = today.minus({ days: 2 }).toISODate();   // last Sunday
   const rangeLabel = `${startDate}_to_${endDate}`;
+  cronLog.info('Preparing weekly AR report', { startDate, endDate, sites: SITES.length });
 
   const allPdfPaths = [];
   const zipPaths = [];
@@ -134,6 +136,7 @@ async function sendWeeklyArReport() {
     zipPaths.push({ site, zipPath, filename: `AR_${site}_${rangeLabel}.zip` });
 
     siteHtmlBlocks.push(buildSiteTable(site, transactions));
+    cronLog.info('Built site AR report archive', { site, transactions: transactions.length });
   }
 
   const htmlBody = `
@@ -149,7 +152,7 @@ async function sendWeeklyArReport() {
 </body>
 </html>`;
 
-  await emailQueue.add("sendWeeklyArReport", {
+  const emailJob = await emailQueue.add("sendWeeklyArReport", {
     to: RECIPIENT,
     cc: ["mario@bosservicesltd.com", "ar@gen7fuel.com", "mohammad@gen7fuel.com"],
     subject: `Weekly AR Report – ${startDate} to ${endDate}`,
@@ -159,11 +162,14 @@ async function sendWeeklyArReport() {
       path: zipPath,
     })),
   });
+  cronLog.info('Weekly AR report email queued', {
+    emailJobId: String(emailJob.id),
+    archives: zipPaths.length,
+    pdfs: allPdfPaths.length,
+  });
 
   // Clean up temp PDFs (zip files will be cleaned up by the OS or next run)
-  for (const p of allPdfPaths) {
-    fs.unlink(p, () => {});
-  }
+  await Promise.allSettled(allPdfPaths.map((pdfPath) => fs.promises.unlink(pdfPath)));
 
   console.log(`[weeklyArReportCron] Queued AR report for ${startDate} to ${endDate}`);
 }
@@ -171,11 +177,16 @@ async function sendWeeklyArReport() {
 cron.schedule(
   "0 14 * * 2",
   async () => {
-    if (process.env.HOST !== "VPS") return;
+    if (process.env.HOST !== "VPS") {
+      cronLog.skip('host_not_enabled');
+      return;
+    }
     try {
       await sendWeeklyArReport();
     } catch (err) {
       console.error("[weeklyArReportCron] Error:", err);
+      cronLog.error('Could not prepare or queue the weekly AR report');
+      cronLog.fail('weekly_ar_report_failed');
     }
   },
   { scheduled: true, timezone: TIMEZONE }

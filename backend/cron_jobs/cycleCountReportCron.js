@@ -1,4 +1,5 @@
 const cron = require('../runtime/scheduler').forModule('cycleCountReportCron');
+const { cronLog } = require('../runtime/cronRunContext');
 const { DateTime } = require("luxon");
 const { getPg } = require("../config/pg");
 const Location = require("../models/Location"); // Source of truth for timezones
@@ -12,6 +13,9 @@ const getLocalDateString = (timezone, daysOffset = 0) => {
 const updateCycleCountCSO = async () => {
   console.log("--- Relational Cycle Count CSO Snapshot Sync Started ---", new Date().toISOString());
   const db = getPg();
+  let snapshotCount = 0;
+  let liveCount = 0;
+  let currentSite;
 
   try {
     const excludedSites = ["Sarnia", "Jocko Point"];
@@ -21,10 +25,15 @@ const updateCycleCountCSO = async () => {
       site: { $nin: excludedSites },
       type: "store"
     }).lean();
+    cronLog.info('Loaded stores for cycle count snapshot sync', { storeCount: locations.length });
 
     for (const loc of locations) {
       const { site: siteName, timezone, _id: siteMongoId, csoCode } = loc;
-      if (!timezone || !siteMongoId) continue;
+      currentSite = siteName;
+      if (!timezone || !siteMongoId) {
+        cronLog.warn('Skipped store without a timezone or site ID', { site: siteName });
+        continue;
+      }
 
       const mongoSiteIdStr = siteMongoId.toString();
       const yesterdayStr = getLocalDateString(timezone, -1);
@@ -67,6 +76,7 @@ const updateCycleCountCSO = async () => {
 
       if (!yesterdayCompletedItems.length && !todayScheduledItems.length) {
         console.log(`-> No items found for ${siteName} on ${yesterdayStr} or ${todayStr}. Skipping.`);
+        cronLog.info('No cycle count snapshots needed for store', { site: siteName, yesterday: yesterdayStr, today: todayStr });
         continue;
       }
 
@@ -78,12 +88,16 @@ const updateCycleCountCSO = async () => {
         ].filter(Boolean))
       ];
 
-      if (!allTargetGtins.length) continue;
+      if (!allTargetGtins.length) {
+        cronLog.warn('Skipped cycle count snapshots without GTINs', { site: siteName, yesterday: yesterdayStr, today: todayStr });
+        continue;
+      }
 
       console.log(`-> Querying Azure SQL for ${allTargetGtins.length} GTINs at ${siteName} as of ${yesterdayStr}...`);
 
       // Query Azure SQL using yesterdayStr to fetch the latest available inventory snapshot
       const csoDataMap = await getOnHandBulkCSOData(csoCode, allTargetGtins, yesterdayStr);
+      const missingSourceCount = allTargetGtins.filter(gtin => !csoDataMap[gtin]).length;
 
       let yesterdayUpdateCount = 0;
       let todayUpdateCount = 0;
@@ -153,19 +167,29 @@ const updateCycleCountCSO = async () => {
         }
       });
 
+      snapshotCount += yesterdayUpdateCount;
+      liveCount += todayUpdateCount;
+      cronLog.info('Applied cycle count snapshots to store', {
+        site: siteName, yesterday: yesterdayStr, today: todayStr, yesterdayUpdateCount, todayUpdateCount, missingSourceCount,
+      });
       console.log(`[${siteName}] Synchronization Summary -> Yesterday Snapshots Updated: ${yesterdayUpdateCount} | Today Live On-Hand Updated: ${todayUpdateCount}`);
     }
 
+    cronLog.info('Cycle count snapshot sync totals', { snapshotCount, liveCount });
+    if (!snapshotCount && !liveCount) cronLog.skip('no_cycle_count_snapshot_updates');
     console.log("--- Relational Cycle Count CSO Snapshot Sync Completed Successfully ---");
   } catch (err) {
     console.error("Critical Failure in Cycle Count Snapshot Cron:", err);
+    cronLog.error('Cycle count snapshot sync stopped before completion', { site: currentSite, snapshotCount, liveCount });
+    if (snapshotCount || liveCount) cronLog.partial('cycle_count_snapshot_sync_failed');
+    else cronLog.fail('cycle_count_snapshot_sync_failed');
   }
 };
 
 // Execute Cron job at 07:00 AM Toronto time
 cron.schedule("0 7 * * *", () => {
   console.log("Triggering scheduled morning updateCycleCountCSO invocation...");
-  updateCycleCountCSO();
+  return updateCycleCountCSO();
 }, {
   scheduled: true,
   timezone: "America/Toronto"
