@@ -676,6 +676,10 @@ async function processInvoiceAutomation({ invoiceId, io }) {
     const localFilePaths = [];
 
     try {
+      if (images.length === 0) {
+        throw new Error("Invoice has no images to upload to CStoreOffice.");
+      }
+
       for (let i = 0; i < images.length; i++) {
         const imgItem = images[i];
 
@@ -683,10 +687,7 @@ async function processInvoiceAutomation({ invoiceId, io }) {
         const filename = typeof imgItem === "string" ? imgItem : imgItem?.name;
 
         if (!filename) {
-          console.warn(
-            `⚠️ Warning: Image at index ${i} has no valid filename. Skipping.`,
-          );
-          continue;
+          throw new Error(`Invoice image ${i + 1} has no valid filename.`);
         }
 
         const cdnUrl = cdnServiceUrl(`download/${encodeURIComponent(filename)}`);
@@ -700,12 +701,44 @@ async function processInvoiceAutomation({ invoiceId, io }) {
         localFilePaths.push(tempFilePath);
       }
 
-      await modalWindow.locator(".imgButtonUpload button").click();
-      const fileInputHandle = modalWindow.locator("input.x-form-file-input");
+      currentExecutionStep = "CSO_IMAGE_ATTACHMENT";
+      const uploadButton = modalWindow.locator(".imgButtonUpload button");
+      const fileInput = modalWindow.locator("input.x-form-file-input");
+      const thumbnails = modalWindow.locator(".documentImages .thumb-wrap");
+      const uploadError = page
+        .locator(".x-window:visible")
+        .getByText(/couldn['’]t attach the file|upload failed\. check your connection/i)
+        .first();
 
-      // Pass array of file paths — bypasses Playwright's 50MB RAM IPC limit completely
-      await fileInputHandle.setInputFiles(localFilePaths);
-      await page.waitForTimeout(3000);
+      for (const [index, localFilePath] of localFilePaths.entries()) {
+        const imageNumber = `${index + 1}/${localFilePaths.length}`;
+        const nextThumbnail = thumbnails.nth(await thumbnails.count());
+        console.log(`📎 Attaching invoice image ${imageNumber} in CStoreOffice...`);
+        await uploadButton.click();
+        await fileInput.setInputFiles(localFilePath);
+
+        // Wait for CSO to add the new thumbnail and clear any blocking mask.
+        const ready = async () => {
+          await nextThumbnail.waitFor({ state: "visible", timeout: 90000 });
+          await uploadButton.click({ trial: true, timeout: 5000 });
+          return !(await uploadError.isVisible());
+        };
+        const attached = await Promise.race([
+          ready(),
+          uploadError.waitFor({ state: "visible", timeout: 96000 }).then(() => false),
+        ]).catch((error) => {
+          throw new Error(
+            `CStoreOffice did not finish attaching image ${imageNumber}: ${error.message}`,
+            { cause: error },
+          );
+        });
+        if (!attached) {
+          throw new Error(
+            `CStoreOffice couldn't attach image ${imageNumber}: Upload failed. Check your connection and try again.`,
+          );
+        }
+        console.log(`✅ CStoreOffice displayed the thumbnail for image ${imageNumber}.`);
+      }
     } finally {
       // Guaranteed cleanup of system temp files
       try {
