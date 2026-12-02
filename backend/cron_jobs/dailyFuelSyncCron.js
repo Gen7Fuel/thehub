@@ -1,5 +1,4 @@
 const cron = require('../runtime/scheduler').forModule('dailyFuelSyncCron');
-const { cronLog } = require('../runtime/cronRunContext');
 const moment = require('moment-timezone');
 const Location = require('../models/Location');
 const FuelStationTank = require('../models/fuel/FuelStationTank');
@@ -13,14 +12,11 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
 
   const query = targetStationId ? { _id: targetStationId } : { type: 'store' };
   const locations = await Location.find(query);
-  const summary = { stations: locations.length, completed: 0, failed: 0 };
 
   // Consistency: Day names for the database
   const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
   for (const loc of locations) {
-    const activity = { site: loc.site || loc.stationName, retryAttempt, salesBatches: 0,
-      tanksUpdated: 0, tanksDeferred: 0, fallbackReadings: 0, salesArchived: 0, readingsArchived: 0 };
     try {
       const tz = loc.timezone || 'America/Toronto';
       const stationNow = moment.tz(tz);
@@ -28,7 +24,6 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
       // 1. String formats for Supabase queries
       const yesterdayStr = stationNow.clone().subtract(1, 'day').format('YYYY-MM-DD');
       const todayStr = stationNow.format('YYYY-MM-DD');
-      activity.businessDate = yesterdayStr;
 
       // 2. Database Date Objects (Midnight UTC consistency)
       // This matches your existing 00:00:00.000Z format
@@ -63,7 +58,6 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
               },
               { upsert: true }
             );
-            activity.salesBatches++;
             console.log(`   ✅ Sales Synced for ${yesterdayStr}`);
           }
         }
@@ -84,13 +78,11 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
           : fetchedYesterdayClose;
 
         if (fetchedYesterdayClose === 0 && todayOpen !== 0) {
-          activity.fallbackReadings++;
           console.log(`   ⚠️ Tank ${tank.tankNo}: using today's opening (${todayOpen}) as yesterday's closing fallback.`);
         }
 
         // Validation: If data is missing (0), skip update on early retries to try again later
         if (todayOpen === 0 && retryAttempt < 3) {
-          activity.tanksDeferred++;
           console.log(`   ⚠️ Tank ${tank.tankNo} opening is 0. Skipping for next retry window.`);
           continue;
         }
@@ -145,7 +137,6 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
             },
             { upsert: true }
           );
-          activity.readingsArchived += toArchive.length;
           tankDoc.historicalVolume = tankDoc.historicalVolume.slice(-40);
         }
 
@@ -154,7 +145,6 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
         tankDoc.lastUpdatedVolumeReadingDateTime = todayOpenTime;
         tankDoc.historicalVolume.sort((a, b) => a.date - b.date);
         await tankDoc.save();
-        activity.tanksUpdated++;
       }
 
       // --- STEP 3: SALES ARCHIVING ---
@@ -167,20 +157,14 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
           await FuelSalesArchived.insertMany(oldestSales);
           const idsToDelete = oldestSales.map(s => s._id);
           await FuelSales.deleteMany({ _id: { $in: idsToDelete } });
-          activity.salesArchived += oldestSales.length;
           console.log(`   📦 [Archive] Moved ${oldestSales.length} Sales records to Archive.`);
         }
       }
 
-      summary.completed++;
-      cronLog.info('Station fuel sync finished', activity);
     } catch (err) {
       console.error(`   ❌ [ERROR] ${loc.stationName}:`, err.message);
-      summary.failed++;
-      cronLog.error('Station fuel sync did not finish', activity);
     }
   }
-  return summary;
 };
 
 // This cron runs every hour at the 10th minute 
@@ -190,59 +174,37 @@ cron.schedule('10 22,23,0,1,2,3,4,5,6,7,8 * * *', async () => {
   console.log(`--- 🛰️ [Master Watcher] Checking local station windows at ${new Date().toISOString()} ---`);
 
   const locations = await Location.find({ type: 'store' });
-  const syncs = [];
-  let purgeFailed = false;
-  const startSync = (loc, attempt) => runSmartSync(loc._id, attempt).then(
-    result => result.completed > 0,
-    () => {
-      cronLog.error('Could not start station fuel sync', { site: loc.site || loc.stationName, attempt });
-      return false;
-    },
-  );
 
   for (const loc of locations) {
     const tz = loc.timezone || 'America/Toronto';
     const localTime = moment.tz(tz);
     const hour = localTime.hour();
+    const minutes = localTime.minutes();
 
     // Primary Sync (12:10 AM)
     if (hour === 0) {
       console.log(`🚀 Primary Sync window for ${loc.stationName}`);
-      syncs.push(startSync(loc, 1));
+      runSmartSync(loc._id, 1);
     }
     // First Retry (02:10 AM)
     else if (hour === 2) {
       console.log(`🔄 Retry 1 window for ${loc.stationName}`);
-      syncs.push(startSync(loc, 2));
+      runSmartSync(loc._id, 2);
     }
     // Final Retry (04:10 AM)
     else if (hour === 4) {
       console.log(`🔄 Final Retry window for ${loc.stationName}`);
-      syncs.push(startSync(loc, 3));
+      runSmartSync(loc._id, 3);
 
       // --- NEW PURGE LOGIC ---
       // Only run the purge once per day. 
       // We check if this is the first station in the loop to avoid calling purge 50 times.
       if (loc._id.toString() === locations[0]._id.toString()) {
         console.log("🧹 [Maintenance] Starting Supabase Data Purge...");
-        try {
-          await purgeOldData();
-          cronLog.info('Purged expired Supabase fuel data');
-        } catch {
-          purgeFailed = true;
-          cronLog.error('Could not purge expired Supabase fuel data');
-          break;
-        }
+        await purgeOldData();
       }
     }
   }
-  const results = await Promise.all(syncs);
-  const completed = results.filter(Boolean).length;
-  const failed = results.length - completed;
-  cronLog.info('Fuel sync window totals', { stores: locations.length, attempted: results.length, completed, failed });
-  if (results.length === 0) cronLog.skip('no_station_sync_window');
-  else if (completed === 0) cronLog.fail('no_station_syncs_completed');
-  else if (failed > 0 || purgeFailed) cronLog.partial('fuel_sync_operations_incomplete');
 }, {
   scheduled: true,
   timezone: "America/Toronto"

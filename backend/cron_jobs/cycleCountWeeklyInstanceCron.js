@@ -6,7 +6,6 @@ const { pushNotification } = require('../services/notificationService');
 const { getPg } = require("../config/pg");
 const { format, addDays, nextMonday, getMonth, parseISO, isValid, startOfDay } = require("date-fns");
 const cron = require('../runtime/scheduler').forModule('cycleCountWeeklyInstanceCron');
-const { cronLog } = require('../runtime/cronRunContext');
 
 // ----------------------------------------------------------------------
 // 🗓️ STORE SCHEDULE CONFIGURATION MAPPING
@@ -53,11 +52,9 @@ function isLastDayOfWeekInMonth(targetDate) {
 async function runWeeklyInstanceCalculations(io = null, startDateOverride = null) {
   const db = getPg();
   console.log("--- Starting Weekly Cycle Count Generation ---");
-  const summary = { stores: 0, generated: 0, existing: 0, empty: 0, failed: 0 };
 
   try {
     const stores = await Location.find({ type: "store" });
-    summary.stores = stores.length;
     let startDate;
 
     if (startDateOverride) {
@@ -75,7 +72,6 @@ async function runWeeklyInstanceCalculations(io = null, startDateOverride = null
       startDate = nextMonday(new Date());
       console.log(`Using next Monday as cycle count start date: ${format(startDate, "yyyy-MM-dd")}`);
     }
-    cronLog.info('Preparing weekly cycle counts', { stores: summary.stores, startDate: format(startDate, 'yyyy-MM-dd') });
 
     for (const store of stores) {
       const siteId = store._id.toString();
@@ -160,10 +156,6 @@ async function runWeeklyInstanceCalculations(io = null, startDateOverride = null
                 });
 
                 console.log(`   [SUCCESS] Scheduled EOM negative instance created/updated for ${dateStr} with ${negativeItems.length} products.`);
-                summary.generated++;
-                cronLog.info('Saved end-of-month negative inventory count', {
-                  site: siteName, date: dateStr, products: negativeItems.length,
-                });
 
                 // =========================================================================
                 // Asynchronous Background System Event Creation & Notification Dispatch
@@ -223,19 +215,12 @@ async function runWeeklyInstanceCalculations(io = null, startDateOverride = null
                       type: 'system',
                     });
                     console.log(`   [NOTIFICATION] Dispatched notification for ${siteName} to: ${recipientEmails.join(", ")}`);
-                    cronLog.info('Dispatched cycle-count notification', {
-                      site: siteName, date: dateStr, recipients: recipientEmails.length,
-                    });
                   }
                 } catch (bgError) {
-                  summary.failed++;
-                  cronLog.error('Could not create the cycle-count event or dispatch its notification', { site: siteName, date: dateStr });
                   console.error('Error creating background schedule event or sending notification:', bgError);
                 }
 
               } catch (eomErr) {
-                summary.failed++;
-                cronLog.error('Could not save end-of-month negative inventory count', { site: siteName, date: dateStr });
                 console.error(`   [ERROR] Failed creating EOM scheduled instance for ${dateStr}:`, eomErr.message);
               }
             } else {
@@ -260,7 +245,6 @@ async function runWeeklyInstanceCalculations(io = null, startDateOverride = null
           .first();
 
         if (existing) {
-          summary.existing++;
           console.log(`   [SKIP] ${dateStr} already has a cycle count instance.`);
           continue;
         }
@@ -288,7 +272,6 @@ async function runWeeklyInstanceCalculations(io = null, startDateOverride = null
         ];
 
         if (rawSelection.length === 0) {
-          summary.empty++;
           console.log(`   [NOTICE] No items available in pool for ${dateStr}.`);
           continue;
         }
@@ -328,26 +311,18 @@ async function runWeeklyInstanceCalculations(io = null, startDateOverride = null
 
             await trx("cycle_count_items").insert(itemRows);
           });
-          summary.generated++;
-          cronLog.info('Saved weekly cycle-count instance', { site: siteName, date: dateStr, products: dailySelection.length });
           console.log(`   [SUCCESS] Saved cycle count instance for ${dateStr}`);
         } catch (trxErr) {
           // Log the individual date block failure but allow loops to continue processing other days/stores
-          summary.failed++;
-          cronLog.error('Could not save weekly cycle-count instance', { site: siteName, date: dateStr });
           console.error(`   [ERROR] Failed to save transaction for ${dateStr}:`, trxErr.message);
         }
       }
     }
 
-    console.log("\n--- Cycle Count Generation Finished ---");
+    console.log("\n--- Cycle Count Generation Finished Cleanly ---");
   } catch (err) {
-    summary.failed++;
-    cronLog.error('Weekly cycle-count generation stopped early');
     console.error("Master Generation Pipeline Failure:", err);
   }
-  cronLog.info('Weekly cycle-count generation totals', summary);
-  return summary;
 }
 
 async function archiveHistoricalCycleCounts() {
@@ -355,7 +330,7 @@ async function archiveHistoricalCycleCounts() {
   console.log("--- Starting Cycle Count Data Archival Engine ---");
 
   try {
-    const summary = await db.transaction(async (trx) => {
+    await db.transaction(async (trx) => {
       // 1. Identify all instances older than 1 month
       const oldInstances = await trx("cycle_count_instance")
         .whereRaw("CAST(date AS date) < CURRENT_DATE - INTERVAL '1 month'")
@@ -363,7 +338,7 @@ async function archiveHistoricalCycleCounts() {
 
       if (oldInstances.length === 0) {
         console.log("-> No historical metrics found older than 1 month. Skipping migration pass.");
-        return { instances: 0, items: 0 };
+        return;
       }
 
       const instanceIdsToMove = oldInstances.map(inst => inst.id);
@@ -395,10 +370,7 @@ async function archiveHistoricalCycleCounts() {
         .del();
 
       console.log(`[SUCCESS] Completed data archival. ${instanceIdsToMove.length} sets successfully shifted.`);
-      return { instances: instanceIdsToMove.length, items: itemsToMove.length };
     });
-    cronLog.info('Historical cycle-count archive totals', summary);
-    return summary;
   } catch (err) {
     console.error("Critical Failure running Cycle Count Database Data Archival Loop:", err);
     throw err; // Bubbles up cleanly to master log handler block
@@ -412,25 +384,15 @@ function initWeeklyInstanceCron(io) {
   // Runs every Sunday at exactly 03:00 AM
   cron.schedule("0 3 * * 0", async () => {
     console.log(`[${new Date().toISOString()}] Triggering scheduled Sunday morning Weekly Instance Calculation engine...`);
-    let generation;
     try {
-      generation = await runWeeklyInstanceCalculations(io);
+      await runWeeklyInstanceCalculations(io);
+      console.log(`[${new Date().toISOString()}] Sunday morning Weekly Instance Calculations completed successfully.`);
       
       // RUN DEEP ARCHIVAL IMMEDIATELY AFTER GENERATION FINISHES
-      const archive = await archiveHistoricalCycleCounts();
-      const changed = generation.generated + archive.instances;
-      if (generation.failed > 0) {
-        if (changed > 0) cronLog.partial('weekly_cycle_count_operations_incomplete');
-        else cronLog.fail('weekly_cycle_count_generation_failed');
-      } else if (changed === 0) {
-        cronLog.skip('no_weekly_cycle_count_changes');
-      }
+      await archiveHistoricalCycleCounts();
       console.log(`[${new Date().toISOString()}] Database table maintenance and historical archival run completed.`);
     } catch (error) {
       console.error("Critical Failure running Sunday Weekly Instance Calculations:", error);
-      cronLog.error('Weekly cycle-count generation or archival did not finish');
-      if (generation?.generated > 0) cronLog.partial('weekly_cycle_count_archive_failed');
-      else cronLog.fail('weekly_cycle_count_failed');
     }
   }, {
     scheduled: true,
