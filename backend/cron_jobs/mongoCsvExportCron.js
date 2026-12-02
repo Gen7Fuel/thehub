@@ -1,9 +1,7 @@
 const { Transform } = require('json2csv');
 const { BlobServiceClient } = require("@azure/storage-blob");
-const { Transform: StreamTransform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
+const { PassThrough } = require('stream');
 const cron = require('../runtime/scheduler').forModule('mongoCsvExportCron');
-const { cronLog } = require('../runtime/cronRunContext');
 const mongoose = require('mongoose');
 const AuditTemplate = require("../models/audit/auditTemplate");
 const AuditInstance = require("../models/audit/auditInstance");
@@ -76,8 +74,6 @@ async function exportToAzureCSV(model, collectionName) {
 
   // 1. Create a cursor
   const cursor = model.find().lean().cursor();
-  let rows = 0;
-  let bytes = 0;
 
   // 2. CSV Transform
   const schemaFields = Object.keys(model.schema.paths).filter(path => path !== '__v');
@@ -85,10 +81,7 @@ async function exportToAzureCSV(model, collectionName) {
   const json2csv = new Transform({
     fields: schemaFields, // This forces these headers to appear in the CSV
     defaultValue: '',   // Handles missing values gracefully
-    transforms: [(item) => {
-      rows++;
-      return generalizedFlattener(item);
-    }]
+    transforms: [(item) => generalizedFlattener(item)]
   }, { objectMode: true });
 
   // 3. STATIC FILE NAME (No timestamp)
@@ -96,33 +89,20 @@ async function exportToAzureCSV(model, collectionName) {
   const blobName = `hub_csv_exports/${collectionName}/${collectionName}_master.csv`;
   const blockBlobClient = containerClient.getBlockBlobClient(blobName);
 
-  const uploadStream = new StreamTransform({
-    transform(chunk, encoding, callback) {
-      bytes += chunk.length;
-      callback(null, chunk);
-    },
-  });
-  const uploadController = new AbortController();
+  const uploadStream = new PassThrough();
 
   // uploadStream will replace the blob if it already exists
   const uploadPromise = blockBlobClient.uploadStream(uploadStream,
     4 * 1024 * 1024, // 4MB buffer size
     20,              // concurrency
-    { blobHTTPHeaders: { blobContentType: "text/csv" }, abortSignal: uploadController.signal }
+    { blobHTTPHeaders: { blobContentType: "text/csv" } }
   );
 
   console.log(`➤ Overwriting ${blobName} with fresh data...`);
-  const streamPromise = pipeline(cursor, json2csv, uploadStream);
-  try {
-    await Promise.all([streamPromise, uploadPromise]);
-  } catch (error) {
-    uploadController.abort();
-    uploadStream.destroy();
-    await Promise.allSettled([streamPromise, uploadPromise]);
-    throw error;
-  }
+  cursor.pipe(json2csv).pipe(uploadStream);
 
-  return { blobName, rows, bytes };
+  await uploadPromise;
+  return blobName;
 }
 
 // 1. Define exactly which collections to export
@@ -145,15 +125,13 @@ const exportConfig = [
 ];
 
 async function runMongoCsvExport() {
-  let uploaded = 0;
-  let collection;
-  cronLog.info('Starting MongoDB CSV exports', { collections: exportConfig.length });
+  let hadError = false;
+
 
   try {
     console.log(`🚀 Starting targeted export for ${exportConfig.length} collections...`);
 
     for (const config of exportConfig) {
-      collection = config.collectionName;
       // Get the model from Mongoose's registry
       const Model = mongoose.model(config.modelName);
 
@@ -164,26 +142,21 @@ async function runMongoCsvExport() {
       console.log(`➤ Processing: ${Model.modelName} -> ${config.collectionName}.csv`);
 
       // Call the export function with our custom filename
-      const { blobName, rows, bytes } = await exportToAzureCSV(Model, collection);
-      uploaded++;
-      cronLog.info('Uploaded MongoDB CSV export to Azure', { collection, rows, bytes });
+      const blobName = await exportToAzureCSV(Model, config.collectionName);
 
       console.log(`✔ Successfully uploaded ${config.collectionName} to ${blobName}`);
     }
   } catch (err) {
+    hadError = true;
     console.error('❌ Export Failed:', err);
-    cronLog.error('MongoDB CSV export stopped before all collections were uploaded', { collection, uploaded });
-    if (uploaded > 0) cronLog.partial('some_mongo_csv_exports_failed');
-    else cronLog.fail('mongo_csv_export_failed');
   } finally {
-    cronLog.info('MongoDB CSV export totals', { uploaded, planned: exportConfig.length });
     console.log('Export Completed.');
   }
 }
 
 /**
  * CRON SCHEDULER
- * Runs daily at 06:00 America/Toronto
+ * Runs daily at 10:00 AM EST/EDT
  * 0  - Minute (0)
  * 6 - Hour (6 AM)
  * * - Day of Month (Every)
@@ -194,9 +167,9 @@ cron.schedule("0 6 * * *", async () => {
   console.log(`[${new Date().toISOString()}] ⏰ Starting Scheduled Daily Export...`);
   try {
     await runMongoCsvExport();
+    console.log(`[${new Date().toISOString()}] ✅ Scheduled Export Completed Successfully.`);
   } catch (err) {
     console.error(`[${new Date().toISOString()}] ❌ Scheduled Export Failed:`, err);
-    cronLog.fail('mongo_csv_export_failed');
   }
 }, {
   scheduled: true,

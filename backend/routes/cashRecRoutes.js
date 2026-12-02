@@ -1251,12 +1251,9 @@ router.post('/parse-kardpoll-excel', express.json({ limit: '1mb' }), async (req,
 router.post('/send-weekly-ar-report', async (req, res) => {
   try {
     const { sendWeeklyArReport } = require('../cron_jobs/weeklyArReportCron')
-    const { executeRun, reserveManualRun } = require('../runtime/cronRuns')
-    const run = await reserveManualRun({ jobKey: 'weekly-ar-report', requestedBy: req.user._id })
-    await executeRun(run, sendWeeklyArReport)
+    await sendWeeklyArReport()
     await logChange(req, {
       action: 'create', resourceType: 'weekly-ar-report',
-      resourceId: String(run._id),
       success: true, statusCode: 200, source: 'settings.cash-rec',
       message: 'Weekly accounts receivable report generated and queued for delivery',
       changes: [{ operation: 'add', path: 'delivery.status', after: 'queued' }],
@@ -1264,8 +1261,6 @@ router.post('/send-weekly-ar-report', async (req, res) => {
     })
     return res.json({ success: true, message: 'Weekly AR report queued successfully.' })
   } catch (e) {
-    if (e.status === 409) return res.status(409).json({ error: 'A weekly AR report is already queued or running.' })
-    if (e.status === 503) return res.status(503).json({ error: 'Weekly AR report tracking is unavailable.' })
     console.error('send-weekly-ar-report error:', e)
     return res.status(500).json({ error: 'Failed to send weekly AR report', details: e.message })
   }

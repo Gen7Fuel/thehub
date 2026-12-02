@@ -5,9 +5,6 @@ const connection = require("../utils/redisClient");
 const { postPricesToGvm } = require("../utils/gvmScrapper");
 const { CARD_SYNC_JOB } = require("../utils/gvmCardSyncJob");
 const { runGvmCardSync } = require("../utils/gvmCardSyncRunner");
-const { executeQueuedRun } = require('../runtime/cronRuns');
-const { GVM_CARD_SYNC } = require('../runtime/cronRegistry');
-const { cronLog } = require('../runtime/cronRunContext');
 
 const gvmQueue = new Queue("gvmQueue", {
   connection,
@@ -27,14 +24,7 @@ const gvmWorker = createWorker(
   "gvmQueue",
   async (job) => {
     // the card sync shares this queue so that only one GVM browser session runs at a time
-    if (job.name === CARD_SYNC_JOB) {
-      const sync = () => runGvmCardSync({ trigger: job.data.trigger });
-      if (!job.data.cronRunId) return sync();
-      return executeQueuedRun(job.data.cronRunId, GVM_CARD_SYNC, () => {
-        cronLog.info('GVM worker picked up the fleet card sync', { queueJobId: job.id });
-        return sync();
-      });
-    }
+    if (job.name === CARD_SYNC_JOB) return runGvmCardSync({ trigger: job.data.trigger });
 
     const { gvmLocationName, prices, timezone } = job.data;
     console.log(`🤖 [GVM Worker] Starting price broadcast sync for location: ${gvmLocationName}`);

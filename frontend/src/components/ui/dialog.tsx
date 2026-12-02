@@ -68,7 +68,7 @@ function DialogContent({
   children,
   showCloseButton = true,
   ...props
-}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+}: React.ComponentPropsWithoutRef<"div"> & {
   showCloseButton?: boolean
 }) {
   return (

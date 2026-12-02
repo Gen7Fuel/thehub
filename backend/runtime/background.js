@@ -20,16 +20,12 @@ async function startBackground(io, onFailure) {
     require('../queues/priceScheduleQueue').initPriceScheduleWorker(io);
     require('../queues/writeOffAutomationQueue').initWriteOffAutomationWorker(io);
     require('../queues/stationAuditOrderQueue').initStationAuditOrderWorker(io);
-    require('./cronManualQueue').initCronManualWorker(io);
     await require('./workers').startWorkers(onFailure);
   }
   if (runsSchedules()) {
-    const scheduler = require('./scheduler');
-    await scheduler.startLease(require('../utils/redisClient'), onFailure);
-    await scheduler.prepareCatalog();
+    await require('./scheduler').startLease(require('../utils/redisClient'), onFailure);
     for (const name of CRON_MODULES) require('../cron_jobs/' + name);
     require('../cron_jobs/cycleCountWeeklyInstanceCron').initWeeklyInstanceCron(io);
-    await scheduler.initializeCatalog();
   }
 }
 module.exports = { startBackground, WORKER_MODULES, CRON_MODULES };

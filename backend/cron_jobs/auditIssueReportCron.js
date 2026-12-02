@@ -1,5 +1,4 @@
 const cron = require('../runtime/scheduler').forModule('auditIssueReportCron');
-const { cronLog } = require('../runtime/cronRunContext');
 const { emailQueue } = require("../queues/emailQueue");
 const AuditItem = require('../models/audit/auditItem');
 const AuditInstance = require('../models/audit/auditInstance');
@@ -113,11 +112,9 @@ async function generateAuditIssueReport() {
 async function processAndSendReport() {
   // Get the data and the month label for the email subject
   const { data, monthLabel } = await generateAuditIssueReport();
-  cronLog.info('Loaded audit issues for the report', { month: monthLabel, issueCount: data.length });
 
   if (data.length === 0) {
     console.log(`No audit issues found for ${monthLabel}. Skipping email.`);
-    cronLog.skip('no_audit_issues');
     return false;
   }
 
@@ -148,10 +145,9 @@ async function processAndSendReport() {
 
   const buffer = await workbook.xlsx.writeBuffer();
   const fileName = `Audit_Issues_Report_${monthLabel.replace(' ', '_')}.xlsx`;
-  cronLog.info('Generated audit issue workbook', { month: monthLabel });
 
   if (process.env.HOST === "VPS") {
-    const emailJob = await emailQueue.add("sendAuditIssueReport", {
+    await emailQueue.add("sendAuditIssueReport", {
       to: "ana@gen7fuel.com",
       cc: ["daksh@gen7fuel.com"],
       subject: `Monthly Audit Issues & Resolutions - ${monthLabel}`,
@@ -165,10 +161,8 @@ async function processAndSendReport() {
         }
       ]
     });
-    cronLog.info('Queued audit issue report email', { month: monthLabel, queueJobId: emailJob?.id });
   } else {
-    console.log("Skipping email - not running on VPS host.");
-    cronLog.skip('email_disabled_on_host');
+      console.log("Skipping email - not running on VPS host.");
   }
 
   return true;
@@ -186,7 +180,7 @@ async function processAndSendReport() {
 // Runs at 06:00 AM America/Toronto time on the 1st day of every month
 cron.schedule("0 6 1 * *", () => {
   console.log("Triggering Monthly Audit Issue Report...");
-  return processAndSendReport();
+  processAndSendReport();
 }, {
   scheduled: true,
   timezone: "America/Toronto"
