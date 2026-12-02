@@ -214,10 +214,10 @@ def main():
             state = json.loads(command(['docker', 'exec', name, 'curl', '-fsS', 'http://localhost:5000/health']))
             assert state['role'] == role and state['ready']
             if role == 'worker':
-                assert len(state['workers']) == 16 and not state['schedules']
+                assert len(state['workers']) == 17 and 'cronManualQueue' in state['workers'] and not state['schedules']
             else:
                 assert not state['workers'] and state['leader'] and len(state['schedules']) == 21
-        print(json.dumps({'rolesHealthy': True, 'workerCount': 16, 'scheduleCount': 21}))
+        print(json.dumps({'rolesHealthy': True, 'workerCount': 17, 'scheduleCount': 21}))
         safe_to_resume = True
     except Exception:
         if stopped:

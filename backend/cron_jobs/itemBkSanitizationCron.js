@@ -4,6 +4,7 @@ const ProductCategory = require("../models/ProductCategory");
 const { getSanitizationBackupData } = require("../services/sqlService");
 const { format } = require("date-fns");
 const cron = require('../runtime/scheduler').forModule('itemBkSanitizationCron');
+const { cronLog } = require('../runtime/cronRunContext');
 
 const toNullableNumber = (value) => {
   if (value === null || value === undefined || value === "") return null;
@@ -54,6 +55,7 @@ async function syncScheduledInstances(trx, newlyInsertedItems, removedItemIds, t
 
     if (removedCount > 0) {
       console.log(`[FUTURE COUNT PURGE] Removed ${removedCount} scheduled item entries from upcoming cycles.`);
+      cronLog.info('Removed item entries from upcoming cycle counts', { removed: removedCount });
     }
   }
 
@@ -84,6 +86,7 @@ async function syncScheduledInstances(trx, newlyInsertedItems, removedItemIds, t
 
   if (futureInstances.length === 0) {
     console.log("[SCHEDULE SYNC] No future scheduled instances found for updated sites.");
+    cronLog.info('No upcoming cycle counts matched the new items');
     return;
   }
 
@@ -152,11 +155,16 @@ async function syncScheduledInstances(trx, newlyInsertedItems, removedItemIds, t
         .ignore();
     }
     console.log(`[SCHEDULE SYNC] Successfully attached ${itemsToScheduleInsert.length} newly qualified item mappings to future scheduled instances.`);
+    cronLog.info('Applied item mappings to upcoming cycle counts', {
+      candidates: itemsToScheduleInsert.length,
+      instances: futureInstances.length,
+    });
   }
 }
 
 async function runSanitizeItemBk() {
   console.log("--- Starting Saturday Morning Item Sanitization Protocol ---");
+  cronLog.info('Reading the upstream Item Book and location mappings');
   const db = getPg();
   const todayDateStr = format(new Date(), "yyyy-MM-dd");
 
@@ -167,20 +175,25 @@ async function runSanitizeItemBk() {
     ProductCategory.find({}),
   ]);
 
-  console.log(`Fetched ${azureData.length} records from Azure SQL.`);
-
   // ==========================================
   // 🛡️ CRITICAL ETL SAFETY GATE
   // ==========================================
   const ABSOLUTE_MINIMUM_ROWS = 5000;
+  const sourceRows = azureData?.length || 0;
+  console.log(`Fetched ${sourceRows} records from Azure SQL.`);
+  cronLog.info('Read upstream Item Book input', { sourceRows, minimumRows: ABSOLUTE_MINIMUM_ROWS });
 
   if (!azureData || azureData.length === 0) {
     console.error(`🚨 [CRITICAL ALERT] Azure SQL returned 0 records! This indicates a upstream ETL pipeline failure. Skipping sanitization loop to protect production data.`);
+    cronLog.warn('Item Book source contained no records. No changes were applied.');
+    cronLog.skip('item_book_source_empty');
     return; // Safe early exit
   }
 
   if (azureData.length < ABSOLUTE_MINIMUM_ROWS) {
     console.error(`🚨 [CRITICAL ALERT] Azure SQL returned only ${azureData.length} records, which is below the safe threshold of ${ABSOLUTE_MINIMUM_ROWS}. This drop looks anomalous. Aborting execution.`);
+    cronLog.warn('Item Book source fell below the minimum row count. No changes were applied.');
+    cronLog.skip('item_book_source_below_minimum');
     return; // Safe early exit
   }
   // ==========================================
@@ -204,15 +217,18 @@ async function runSanitizeItemBk() {
   const rowsToInsert = [];
   const rowsToUpdate = [];
   const trackedAzureKeys = new Set();
+  let categoryUpdates = 0;
+  let unmatchedSourceRows = 0;
 
   // 5. Process Azure SQL dataset against Postgres records map
   for (const item of azureData) {
     const upc = item?.UPC != null ? String(item.UPC) : null;
     const stationSk = item?.Station_SK != null ? String(item.Station_SK) : null;
-    if (!upc || !stationSk) continue;
-
     const mongoSiteId = locationMap.get(stationSk);
-    if (!mongoSiteId) continue;
+    if (!upc || !stationSk || !mongoSiteId) {
+      unmatchedSourceRows++;
+      continue;
+    }
 
     const azureKey = `${mongoSiteId}_${upc}`;
     trackedAzureKeys.add(azureKey);
@@ -238,6 +254,8 @@ async function runSanitizeItemBk() {
         );
 
         categoryDictionary.set(categoryId, item.categoryName);
+        categoryUpdates++;
+        cronLog.info('Updated MongoDB product category', { categoryId });
       }
     }
 
@@ -346,6 +364,8 @@ async function runSanitizeItemBk() {
   }
 
   console.log(`Summary: Inserts: ${rowsToInsert.length} | Updates: ${rowsToUpdate.length} | Deletions & Logs: ${idsToRemove.length}`);
+  const plan = { inserts: rowsToInsert.length, updates: rowsToUpdate.length, softDeletes: idsToRemove.length };
+  cronLog.info('Item Book changes planned', { ...plan, categoryUpdates, unmatchedSourceRows });
 
   let newlyInsertedItemsWithIds = [];
 
@@ -409,6 +429,10 @@ async function runSanitizeItemBk() {
   });
 
   console.log("Sanitization complete.");
+  cronLog.info('Item Book transaction committed', plan);
+  if (categoryUpdates === 0 && plan.inserts === 0 && plan.updates === 0 && plan.softDeletes === 0) {
+    cronLog.skip('no_item_book_changes');
+  }
 }
 
 function chunkArray(arr, size) {
@@ -422,9 +446,10 @@ cron.schedule("0 6 * * 6", async () => {
   console.log(`[${new Date().toISOString()}] Triggering scheduled Saturday morning Item Book Sanitization Protocol...`);
   try {
     await runSanitizeItemBk();
-    console.log(`[${new Date().toISOString()}] Saturday morning Item Book Sanitization completed successfully.`);
   } catch (error) {
     console.error("Critical Failure running Saturday Item Book Sanitization:", error);
+    cronLog.error('Item Book reconciliation did not complete');
+    cronLog.fail('item_book_sanitization_failed');
   }
 }, {
   scheduled: true,

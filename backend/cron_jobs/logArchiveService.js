@@ -10,6 +10,7 @@ const mongoose = require('mongoose');
 const { BlobServiceClient } = require('@azure/storage-blob');
 const AccessLog = require('../models/AccessLog');
 const ChangeLog = require('../models/ChangeLog');
+const { cronLog } = require('../runtime/cronRunContext');
 
 const DEFAULT_THRESHOLD = 50_000;
 const DEFAULT_SAFE_DAYS = 2;
@@ -185,8 +186,14 @@ async function archiveUtcDay({ model, folder, dayStart, containerClient }) {
       firstCreatedAt: archive.firstCreatedAt?.toISOString?.() || archive.firstCreatedAt,
       lastCreatedAt: archive.lastCreatedAt?.toISOString?.() || archive.lastCreatedAt,
     });
+    cronLog.info('Verified Hub log archive and wrote manifest', {
+      type: folder, dayUtc: date.label, archived: archive.recordCount, bytes: archive.contentLength,
+    });
     const deletedCount = await deleteArchivedRecords(model, archive.recordIds);
     if (deletedCount !== archive.recordCount) {
+      cronLog.error('Verified archive count differs from deleted source count', {
+        type: folder, dayUtc: date.label, archived: archive.recordCount, deleted: deletedCount,
+      });
       throw new Error(
         `Archived ${archive.recordCount} ${folder} records but deleted ${deletedCount}; `
         + `the blob is safe at ${blobName}, but manual reconciliation is required`,
@@ -194,6 +201,9 @@ async function archiveUtcDay({ model, folder, dayStart, containerClient }) {
     }
 
     console.log(`Archived ${archive.recordCount} ${folder} logs for ${date.label} UTC to ${blobName}`);
+    cronLog.info('Removed archived Hub logs from active collection', {
+      type: folder, dayUtc: date.label, deleted: deletedCount,
+    });
     return {
       blobName,
       manifestBlobName,
@@ -255,6 +265,7 @@ async function archiveCollection({ type, threshold, safeDays, now, containerClie
   const documentCount = await config.model.countDocuments({});
   if (documentCount <= threshold) {
     console.log(`Skipping ${type} logs: ${documentCount} documents does not exceed ${threshold}`);
+    cronLog.info('Hub log collection is below the archive threshold', { type, documentCount, threshold });
     return { type, documentCount, archived: [] };
   }
 
@@ -266,6 +277,7 @@ async function archiveCollection({ type, threshold, safeDays, now, containerClie
 
   if (!oldest) {
     console.log(`Skipping ${type} logs: no records are older than ${cutoff.toISOString()}`);
+    cronLog.info('No Hub logs predate the archive cutoff', { type, cutoff: cutoff.toISOString() });
     return { type, documentCount, cutoff, archived: [] };
   }
 
@@ -290,7 +302,10 @@ function shouldSkipLogArchive() {
 }
 
 async function runLogArchive(options = {}) {
-  if (shouldSkipLogArchive()) return { skipped: 'not-vps', results: [] };
+  if (shouldSkipLogArchive()) {
+    cronLog.skip('host_not_enabled');
+    return { skipped: 'not-vps', results: [] };
+  }
 
   const connectionString = process.env.AZURE_STORAGE_CONNECTION_STRING;
   const containerName = process.env.AZURE_CONTAINER;
@@ -313,9 +328,12 @@ async function runLogArchive(options = {}) {
   );
   const types = normalizeTypes(options.types);
   const now = options.now ? new Date(options.now) : new Date();
+  const cutoff = getArchiveCutoff(now, safeDays);
+  cronLog.info('Checking Hub log archive eligibility', { threshold, safeDays, cutoff: cutoff.toISOString() });
   const owner = await acquireArchiveLock();
   if (!owner) {
     console.log('Skipping log archival because another instance holds the archive lock');
+    cronLog.skip('hub_log_archive_locked');
     return { skipped: 'locked', results: [] };
   }
 
@@ -326,7 +344,8 @@ async function runLogArchive(options = {}) {
     for (const type of types) {
       results.push(await archiveCollection({ type, threshold, safeDays, now, containerClient }));
     }
-    return { threshold, safeDays, cutoff: getArchiveCutoff(now, safeDays), results };
+    if (results.every(({ archived }) => archived.length === 0)) cronLog.skip('no_eligible_hub_logs');
+    return { threshold, safeDays, cutoff, results };
   } finally {
     await releaseArchiveLock(owner);
   }
