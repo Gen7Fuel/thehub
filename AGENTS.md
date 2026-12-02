@@ -92,11 +92,11 @@ Auth context is at `frontend/src/context/AuthContext` — use `useAuth()` to get
 
 ### Backend Structure
 
-- `backend/app.js` — entry point; registers all routes, middleware, cron jobs, Socket.IO
+- `backend/app.js` — entry point for API routes, middleware, and Socket.IO
 - `backend/routes/` — one file per feature (e.g., `cashRecRoutes.js`, `cycleCountRoutes.js`)
 - `backend/models/` — Mongoose schemas
 - `backend/middleware/` — `authMiddleware.js`, permission checking
-- Cron jobs: `cycleCountCron`, `fuelInventoryReportCron`, `auditIssueReportCron`, `mongoCsvExportCron`, `logoutUsersCron`
+- Cron jobs live in `backend/cron_jobs/` and start through `backend/runtime/background.js`. When adding a cron job, follow the [cron registration and run logging guide](backend/runtime/CRON_JOBS.md).
 - BullMQ email queue backed by Redis
 - SFTP integrations for multiple store locations (Rankin, Couchiching, Jocko Point, etc.)
 - Azure Blob Storage for file backups

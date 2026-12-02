@@ -1,4 +1,5 @@
 const cron = require('../runtime/scheduler').forModule('dashboardCacheCron');
+const { cronLog } = require('../runtime/cronRunContext');
 const Location = require("../models/Location");
 const { CashSummary, CashSummaryReport } = require("../models/CashSummaryNew");
 const { getAllSQLData } = require("../services/sqlService");
@@ -146,7 +147,7 @@ async function buildDashboardData(csoCode, siteName) {
  * returned so callers (e.g. the admin refresh endpoint) get a best-effort
  * result even when caching was skipped.
  */
-async function refreshSiteCache(siteName, csoCode) {
+async function refreshSiteCacheWithStatus(siteName, csoCode) {
   // Keep this key in sync with GET /api/sql/all-data in salesRoutes.js.
   // The dashboard reads the v2 key; the previous allSqlData key was never
   // read by that route, so manual refreshes left the live dashboard stale.
@@ -167,41 +168,66 @@ async function refreshSiteCache(siteName, csoCode) {
 
   if (failedQueries.length > 0) {
     console.error(`  ⚠️ ${siteName}: SQL queries failed after retries (${failedQueries.join(", ")}) — not caching degraded data, leaving existing cache in place`);
-    return data;
+    return { data, failedQueries };
   }
 
   await redis.set(cacheKey, JSON.stringify(data), "EX", 90000); // 25 hours
   console.log(`  ✅ ${siteName} cached`);
+  return { data, failedQueries };
+}
+
+async function refreshSiteCache(siteName, csoCode) {
+  const { data } = await refreshSiteCacheWithStatus(siteName, csoCode);
   return data;
 }
 
-/**
- * Refresh dashboard cache for all sites.
- */
-async function refreshAllSitesCache() {
-  const locations = await Location.find({ type: "store" }).lean();
+async function runDashboardCache({ site } = {}) {
+  const locations = site
+    ? [await Location.findOne({ site }).lean()].filter(Boolean)
+    : await Location.find({ type: 'store' }).lean();
+  const summary = { targeted: locations.length, refreshed: 0, degraded: 0, failed: 0 };
+  cronLog.info('Refreshing dashboard caches', { targeted: locations.length, site });
+  if (locations.length === 0) {
+    if (site) cronLog.fail('site_not_found');
+    else cronLog.skip('no_store_locations');
+    return summary;
+  }
   console.log(`📊 Dashboard cache cron: refreshing ${locations.length} sites...`);
 
   for (const loc of locations) {
     try {
-      await refreshSiteCache(loc.stationName, loc.csoCode);
+      const { failedQueries } = await refreshSiteCacheWithStatus(loc.stationName, loc.csoCode);
+      if (failedQueries.length > 0) {
+        summary.degraded++;
+        cronLog.warn('Kept existing cache after SQL query failures', {
+          site: loc.site,
+          failedQueries: failedQueries.join(', '),
+        });
+      } else {
+        summary.refreshed++;
+        cronLog.info('Refreshed dashboard cache', { site: loc.site });
+      }
     } catch (err) {
       console.error(`  ❌ ${loc.stationName} failed:`, err.message);
+      summary.failed++;
+      cronLog.error('Could not refresh dashboard cache for site', { site: loc.site });
     }
   }
 
   console.log("📊 Dashboard cache cron complete.");
+  cronLog.info('Dashboard cache refresh totals', summary);
+  if (summary.refreshed === 0) cronLog.fail('no_dashboard_caches_refreshed');
+  else if (summary.degraded > 0 || summary.failed > 0) cronLog.partial('some_dashboard_caches_not_refreshed');
+  return summary;
+}
+
+async function refreshAllSitesCache() {
+  await runDashboardCache();
 }
 
 // Schedule: 8:00 AM America/Toronto daily
-cron.schedule("0 8 * * *", async () => {
-  try {
-    await refreshAllSitesCache();
-  } catch (err) {
-    console.error("Dashboard cache cron error:", err);
-  }
-}, { timezone: "America/Toronto" });
+cron.schedule("0 8 * * *", () => runDashboardCache(), { timezone: "America/Toronto" });
 
 console.log("📊 Dashboard cache cron registered (daily at 8:00 AM America/Toronto)");
 
-module.exports = { refreshSiteCache, refreshAllSitesCache, buildDashboardData };
+module.exports = { refreshSiteCache, refreshAllSitesCache, buildDashboardData, runDashboardCache };

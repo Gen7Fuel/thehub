@@ -10,15 +10,21 @@ const router = express.Router();
 const { gvmQueue } = require("../queues/gvmQueue");
 const { CARD_SYNC_JOB } = require("../utils/gvmCardSyncJob");
 const { requireFleetCardPermission } = require("../utils/requireFleetCardPermission");
+const { GVM_CARD_SYNC } = require("../runtime/cronRegistry");
 
 router.post("/sync", requireFleetCardPermission, async (req, res) => {
   try {
-    const pending = await gvmQueue.getJobs(["active", "waiting", "delayed", "paused"]);
-    const running = pending.find((job) => job?.name === CARD_SYNC_JOB);
-    if (running) return res.status(409).json({ message: "A card sync is already running", jobId: running.id });
-    const job = await gvmQueue.add(CARD_SYNC_JOB, { trigger: "manual", requestedBy: String(req.user.id) });
-    return res.status(202).json({ jobId: job.id });
+    const { enqueueManualCron } = require("../runtime/cronManualQueue");
+    const { queueJobId } = await enqueueManualCron({
+      jobKey: GVM_CARD_SYNC,
+      requestedBy: req.user._id ?? req.user.id,
+      trigger: "manual-api",
+    });
+    return res.status(202).json({ jobId: queueJobId });
   } catch (error) {
+    if (error.status === 409) {
+      return res.status(409).json({ message: "A card sync is already running", jobId: error.queueJobId });
+    }
     console.error("[GVM Cards] Could not start the sync:", error.message);
     return res.status(500).json({ message: "Could not start the card sync" });
   }
