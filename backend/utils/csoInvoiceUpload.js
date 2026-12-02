@@ -486,7 +486,7 @@ async function processInvoiceAutomation({ invoiceId, io }) {
     images, // Array of filenames on CDN
   } = invoice;
 
-  // Format date for ExtJS display field (MM/DD/YYYY)
+  // Format date for the Docflow dialog (MM/DD/YYYY)
   const [year, monthStr, dayStr] = invoiceDate.split("-");
   const formattedUIDate = `${monthStr}/${dayStr}/${year}`;
 
@@ -720,14 +720,24 @@ async function processInvoiceAutomation({ invoiceId, io }) {
     // PHASE 2: FORM MAPPING & EVALUATION
     // =========================================================================
     currentExecutionStep = "FORM_VALIDATION_DATE";
-    const uiDateText = await modalWindow
-      .locator(".documentForm .x-form-display-field")
-      .first()
-      .innerText();
+    // Docflow can show the date as a picker or as a read-only display field.
+    const datePicker = modalWindow.locator(
+      '.documentForm input[name="date_document"]:visible',
+    );
+    const legacyDate = modalWindow
+      .locator(".documentForm .x-form-display-field:visible")
+      .first();
+    await datePicker.or(legacyDate).first().waitFor({
+      state: "visible",
+      timeout: 10000,
+    });
+    const uiDate = (await datePicker.count())
+      ? (await datePicker.inputValue()).trim()
+      : (await legacyDate.innerText()).trim();
 
-    if (uiDateText.trim() !== formattedUIDate) {
+    if (uiDate !== formattedUIDate) {
       console.warn(
-        `⚠️ Date Mismatch: UI shows ${uiDateText.trim()} vs expected ${formattedUIDate}.`,
+        `⚠️ Date Mismatch: UI shows ${uiDate} vs expected ${formattedUIDate}.`,
       );
       await modalWindow.locator(".x-tool img.x-tool-close").click();
       await modalWindow.waitFor({ state: "hidden", timeout: 5000 });
@@ -781,37 +791,39 @@ async function processInvoiceAutomation({ invoiceId, io }) {
     );
 
     const mopInput = modalWindow.locator('input[name="payment_type"]');
+    const isEft = formattedMop.toLowerCase() === "eft";
 
-    // 2. Ensure field is visible and completely cleared
     await mopInput.waitFor({ state: "visible", timeout: 5000 });
-    await mopInput.click();
-
-    // Select all and clear to prevent appending to existing default text like "check"
-    await mopInput.press("ControlOrMeta+a");
-    await mopInput.press("Backspace");
-    await mopInput.fill("");
-
-    // 3. Type formatted payment method
-    await mopInput.type(formattedMop, { delay: 100 });
-    await page.waitForTimeout(1000);
+    if (isEft) {
+      // CSO exposes EFT in the full list, but typing it returns no results.
+      await modalWindow
+        .locator(".x-form-trigger-wrap")
+        .filter({ has: page.locator('input[name="payment_type"]') })
+        .locator(".x-form-arrow-trigger")
+        .click({ timeout: 5000 });
+    } else {
+      await mopInput.click();
+      await mopInput.press("ControlOrMeta+a");
+      await mopInput.press("Backspace");
+      await mopInput.fill("");
+      await mopInput.type(formattedMop, { delay: 100 });
+      await page.waitForTimeout(1000);
+    }
 
     // 4. Safely escape regex characters for dynamic matching
     const escapedMop = formattedMop.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const mopRegExp = new RegExp(`^${escapedMop}$`, "i");
 
-    const mopBoundListOption = page
-      .locator(".x-boundlist-item")
-      .filter({ hasText: mopRegExp });
+    const mopOptions = page.locator(".x-boundlist-item:visible");
+    const mopBoundListOption = mopOptions.filter({ hasText: mopRegExp });
 
     try {
       await mopBoundListOption.waitFor({ state: "visible", timeout: 5000 });
       await mopBoundListOption.first().click();
     } catch (mopDropdownError) {
-      const backupOption = page
-        .locator(".x-boundlist-item")
-        .filter({ hasText: formattedMop });
+      const backupOption = mopOptions.filter({ hasText: formattedMop });
 
-      if ((await backupOption.count()) > 0) {
+      if (!isEft && (await backupOption.count()) > 0) {
         await backupOption.first().click();
       } else {
         throw new Error(
