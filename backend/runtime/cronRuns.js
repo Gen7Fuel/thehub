@@ -13,7 +13,7 @@ const expiresAfter = date => new Date(date.getTime() + RETENTION_MS);
 function dispatchError(status, runId, queueJobId) {
   return Object.assign(new Error('Cron dispatch could not be accepted'), { status, runId, queueJobId });
 }
-
+ 
 async function reserveManualRun({ jobKey, requestedBy, site, params, queued = false, trigger = 'manual-api' }) {
   if (!getManualAction(jobKey)) throw dispatchError(404);
   const job = await CronJob.findOne({ _id: jobKey, registered: true, trackingEnabled: true }).lean();
