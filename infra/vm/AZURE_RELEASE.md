@@ -71,10 +71,32 @@ which release is active before rerunning a current main release.
 
 Hub backend updates pause queues, drain active jobs and stop the existing split
 roles. The dispatcher brings up the API, worker and scheduler, verifies health,
-then restores the original queue pause flags. Changes to queue inventory or
-migration files require a coordinated release. Desk updates only `api` and
+then restores the original queue pause flags. Pure queue additions use the
+candidate image's queue helper for both phases, including after a rollback.
+Removing, renaming or reordering existing queues, or changing migration files,
+requires a coordinated release. Desk updates only `api` and
 `caddy`. The existing VPS owns the CDN backup during migration. The dispatcher
 uses `--no-deps` for application deploys.
+
+### Stage the dispatcher update
+
+Copy the reviewed `infra/vm/deploy-compose.py` to
+`~/gen7-deploy-compose.reviewed.py` on the VM and compare its SHA-256 with the
+reviewed file. Then install it under the deployment lock. These commands only
+replace the dispatcher file. The next workflow run performs the rollout.
+
+```sh
+sha256sum "$HOME/gen7-deploy-compose.reviewed.py"
+sudo flock -n /var/lib/gen7-deploy/deploy.lock sh -ec '
+  dst=/usr/local/libexec/gen7-deploy-compose
+  cp -p "$dst" "$dst.previous"
+  install -o root -g root -m 0755 "$1" "$dst.new"
+  mv -f "$dst.new" "$dst"
+' sh "$HOME/gen7-deploy-compose.reviewed.py"
+```
+
+If the lock is held, wait for the active deployment to finish before staging.
+Do not start another workflow while inspecting an unfinished release.
 
 On a candidate health failure the dispatcher attempts to restore the previous
 digests and original pause flags. If recovery is inconclusive, retain
