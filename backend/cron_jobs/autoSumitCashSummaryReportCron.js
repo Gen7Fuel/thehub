@@ -8,6 +8,7 @@ const LotteryModule = require('../models/Lottery')
 const Lottery = LotteryModule.default || LotteryModule.Lottery || LotteryModule
 
 const cron = require('../runtime/scheduler').forModule('autoSumitCashSummaryReportCron')
+const { cronLog } = require('../runtime/cronRunContext')
 const { generateCashSummaryPdf } = require('../utils/cashSummaryPdf')
 const { generateEodReportPdf } = require('../utils/eodReport')
 const { generateChickenDelightEodReportPdf } = require('../utils/eodCDReportWavers')
@@ -235,22 +236,33 @@ const autoSubmitCashSummaryReports = async () => {
   // Check if running in production environment
   if (process.env.HOST !== 'VPS') {
     console.log('Skipping auto-submit Cash Summary job: Not running in VPS/Production environment.')
+    cronLog.skip('cash_summary_disabled_on_host')
     return
   }
 
   console.log('--- Starting Automated Cash Summary Submission Job ---', new Date().toISOString())
+  let submittedCount = 0
+  let queuedCount = 0
 
   try {
     // 1. Fetch active locations
     const locations = await Location.find({
       type: 'store'
     }).lean()
+    cronLog.info('Loaded stores for cash summary auto-submit', { storeCount: locations.length, cutoffDate: CUTOFF_DATE_STR })
 
     const systemUserObjectId = null
 
     for (const loc of locations) {
       const { site, timezone, province, sellsLottery } = loc
-      if (!timezone) continue
+      if (!timezone) {
+        cronLog.warn('Skipped store with no timezone', { site })
+        continue
+      }
+      let alreadySubmitted = 0
+      let noShifts = 0
+      let unreviewedShifts = 0
+      let noLottery = 0
 
       const isManitoba = province === 'MB' || province === 'Manitoba'
 
@@ -273,6 +285,7 @@ const autoSubmitCashSummaryReports = async () => {
         }).lean()
 
         if (existingReport && existingReport.submitted) {
+          alreadySubmitted++
           currentDt = currentDt.plus({ days: 1 })
           continue
         }
@@ -285,12 +298,14 @@ const autoSubmitCashSummaryReports = async () => {
 
         // If no shifts exist or ANY shift is NOT reviewed, skip submission
         if (!shifts.length) {
+          noShifts++
           currentDt = currentDt.plus({ days: 1 })
           continue
         }
 
         const allReviewed = shifts.every((shift) => shift.reviewed === true)
         if (!allReviewed) {
+          unreviewedShifts++
           console.log(`[${site}] Shifts for ${dateStr} are not all reviewed yet. Skipping submission.`)
           currentDt = currentDt.plus({ days: 1 })
           continue
@@ -304,6 +319,7 @@ const autoSubmitCashSummaryReports = async () => {
           }).lean()
 
           if (!lotteryDoc) {
+            noLottery++
             console.log(`[${site}] Lottery record missing for ${dateStr}. Skipping submission.`)
             currentDt = currentDt.plus({ days: 1 })
             continue
@@ -326,6 +342,8 @@ const autoSubmitCashSummaryReports = async () => {
           { upsert: true, new: true, setDefaultsOnInsert: true }
         )
 
+        submittedCount++
+        cronLog.info('Submitted cash summary', { site, businessDate: dateStr, shiftCount: shifts.length })
         console.log(`[${site}] Marked Cash Summary Report for ${dateStr} as submitted. Generating attachments...`)
 
         // 5. Generate attachments and queue email
@@ -373,6 +391,8 @@ const autoSubmitCashSummaryReports = async () => {
               })
             } catch (eodErr) {
               console.error(`Failed generating Wavers EOD report for ${site}:`, eodErr.message)
+              cronLog.warn('End-of-day attachment generation failed', { site, businessDate: dateStr })
+              cronLog.partial('cash_summary_attachment_failed')
             }
 
             if (site === 'Wavers West') {
@@ -385,6 +405,8 @@ const autoSubmitCashSummaryReports = async () => {
                 })
               } catch (cdErr) {
                 console.error('Failed generating Chicken Delight EOD report:', cdErr.message)
+                cronLog.warn('Chicken Delight attachment generation failed', { site, businessDate: dateStr })
+                cronLog.partial('cash_summary_attachment_failed')
               }
             }
           }
@@ -405,7 +427,7 @@ const autoSubmitCashSummaryReports = async () => {
             }))
           )
 
-          await emailQueue.add('sendCashSummaryEmail', {
+          const emailJob = await emailQueue.add('sendCashSummaryEmail', {
             to: CASH_SUMMARY_EMAILS.join(','),
             cc,
             // to: 'daksh@gen7fuel.com',
@@ -414,18 +436,30 @@ const autoSubmitCashSummaryReports = async () => {
             attachments: serializedAttachments
           })
 
+          queuedCount++
+          cronLog.info('Queued cash summary email', {
+            site, businessDate: dateStr, attachmentCount: serializedAttachments.length, queueJobId: emailJob?.id
+          })
           console.log(`Successfully queued Cash Summary email for ${site} on ${dateStr}`)
         } catch (emailErr) {
           console.error(`Error generating PDF/Email queue for ${site} on ${dateStr}:`, emailErr)
+          cronLog.error('Cash summary was submitted but its email could not be queued', { site, businessDate: dateStr })
+          cronLog.partial('cash_summary_email_failed')
         }
 
         currentDt = currentDt.plus({ days: 1 })
       }
+      cronLog.info('Cash summary dates skipped for store', { site, alreadySubmitted, noShifts, unreviewedShifts, noLottery })
     }
 
+    cronLog.info('Cash summary auto-submit totals', { submittedCount, queuedCount })
+    if (!submittedCount) cronLog.skip('no_eligible_cash_summaries')
     console.log('--- Automated Cash Summary Submission Job Finished ---')
   } catch (err) {
     console.error('Critical Failure in Auto Cash Summary Cron:', err)
+    cronLog.error('Cash summary auto-submit stopped before completion', { submittedCount, queuedCount })
+    if (submittedCount) cronLog.partial('cash_summary_submission_failed')
+    else cronLog.fail('cash_summary_submission_failed')
   }
 }
 
@@ -434,7 +468,7 @@ cron.schedule(
   '30 6 * * *',
   () => {
     console.log('Triggering daily 6:30 AM Cash Summary auto-submit job...')
-    autoSubmitCashSummaryReports()
+    return autoSubmitCashSummaryReports()
   },
   {
     scheduled: true,

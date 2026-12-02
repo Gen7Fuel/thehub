@@ -1,15 +1,19 @@
 const cron = require('../runtime/scheduler').forModule('syncStgLiveFuelPriceCron');
+const { cronLog } = require('../runtime/cronRunContext');
 const mssql = require('mssql');
 const { getPool } = require('../services/sqlService');
 
 async function processMonthlySync() {
   let transaction;
+  let transactionStarted = false;
+  let processed = 0;
 
   try {
     const pool = await getPool();
     transaction = new mssql.Transaction(pool);
 
     await transaction.begin();
+    transactionStarted = true;
     console.log("Starting monthly sync...");
 
     // List of tables to sync
@@ -26,6 +30,7 @@ async function processMonthlySync() {
       // 1. Fetch pending records from Staging
       const stgData = await new mssql.Request(transaction)
         .query(`SELECT * FROM [FUEL].[Stg_${table.name}] WHERE [Updated At] IS NOT NULL`);
+      cronLog.info('Read staged monthly fuel pricing rows', { table: table.name, pending: stgData.recordset.length });
 
       for (const row of stgData.recordset) {
         // 2. Prepare dynamic WHERE clause for the primary keys
@@ -67,18 +72,24 @@ async function processMonthlySync() {
         const clearReq = new mssql.Request(transaction);
         table.keys.forEach(k => clearReq.input(cleanParamName(k), mssql.VarChar, row[k]));
         await clearReq.query(`UPDATE [FUEL].[Stg_${table.name}] SET [Updated At] = NULL WHERE ${whereClause}`);
+        processed++;
       }
     }
 
     await transaction.commit();
+    transactionStarted = false;
     console.log("Monthly sync completed successfully.");
+    cronLog.info('Committed monthly fuel price promotion', { processed });
+    if (processed === 0) cronLog.skip('no_monthly_fuel_prices_staged');
   } catch (err) {
     // Only attempt rollback if the transaction was actually initiated
-    if (transaction && transaction._begun) {
+    if (transactionStarted) {
       try {
         await transaction.rollback();
+        cronLog.warn('Rolled back monthly fuel price promotion', { processedBeforeRollback: processed });
       } catch (rollbackErr) {
         console.error("Rollback failed:", rollbackErr);
+        cronLog.error('Could not confirm monthly fuel price transaction rollback');
       }
     }
     console.error("Monthly sync failed:", err);
@@ -93,15 +104,18 @@ cron.schedule("0 0 1 * *", async () => {
   const maxCronRetries = 3;
   for (let attempt = 1; attempt <= maxCronRetries; attempt++) {
     try {
+      cronLog.info('Starting monthly fuel price promotion attempt', { attempt, maxAttempts: maxCronRetries });
       await processMonthlySync();
       break; // Success exit loop
     } catch (err) {
       console.error(`Monthly sync failed on attempt ${attempt}/${maxCronRetries}.`);
+      cronLog.warn('Monthly fuel price promotion attempt failed', { attempt, maxAttempts: maxCronRetries });
       if (attempt < maxCronRetries) {
         console.log("Waiting 30 seconds before retrying entire sync job...");
         await new Promise(res => setTimeout(res, 30000));
       } else {
         console.error("CRITICAL: Monthly sync completely failed after max retries.");
+        cronLog.fail('monthly_fuel_price_retries_exhausted');
       }
     }
   }

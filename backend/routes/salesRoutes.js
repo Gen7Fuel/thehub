@@ -1,9 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const { CashSummary, CashSummaryReport } = require('../models/CashSummaryNew')
-const Location = require('../models/Location')
 const { getCategorizedSalesData, getGradeVolumeFuelData, getTransTimePeriodData, getAllSQLData } = require('../services/sqlService');
 const redis = require('../utils/redisClient');
+const { requirePermission } = require('../utils/requirePermission');
 
 router.get('/sales', async (req, res) => {
   // const limit = parseInt(req.query.limit, 10) || 10;
@@ -275,21 +275,27 @@ router.get('/all-data', async (req, res) => {
 });
 
 // Admin endpoint to manually refresh dashboard cache
-router.post('/refresh-dashboard-cache', async (req, res) => {
+router.post('/refresh-dashboard-cache', requirePermission('settings'), async (req, res) => {
+  const { site } = req.query;
+  if (site !== undefined && (typeof site !== 'string' || !site.trim() || site.length > 120)) {
+    return res.status(400).json({ error: 'Invalid site' });
+  }
   try {
-    const { refreshSiteCache, refreshAllSitesCache } = require('../cron_jobs/dashboardCacheCron');
-    const { site } = req.query;
-
+    const { executeRun, reserveManualRun } = require('../runtime/cronRuns');
+    const { runDashboardCache } = require('../cron_jobs/dashboardCacheCron');
+    const run = await reserveManualRun({ jobKey: 'dashboard-cache', requestedBy: req.user._id, site });
+    const { result } = await executeRun(run, () => runDashboardCache({ site }));
     if (site) {
-      const location = await Location.findOne({ site }).lean();
-      if (!location) return res.status(404).json({ error: "Site not found" });
-      await refreshSiteCache(location.stationName, location.csoCode);
+      if (!result.targeted) return res.status(404).json({ error: 'Site not found' });
+      if (result.failed) return res.status(500).json({ error: 'Cache refresh failed for the requested site' });
       return res.json({ message: `Cache refreshed for ${site}` });
     }
-
-    await refreshAllSitesCache();
     res.json({ message: "Cache refreshed for all sites" });
   } catch (err) {
+    if (err.status === 409) {
+      return res.status(409).json({ error: 'A dashboard cache run is already queued or running.', runId: err.runId });
+    }
+    if (err.status === 503) return res.status(503).json({ error: 'Dashboard cache tracking is unavailable.' });
     console.error("❌ Dashboard cache refresh failed:", err);
     res.status(500).json({ error: err.message });
   }

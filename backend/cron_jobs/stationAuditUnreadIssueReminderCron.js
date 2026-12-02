@@ -1,6 +1,7 @@
 const cron = require("../runtime/scheduler").forModule(
   "stationAuditUnreadIssueReminderCron",
 );
+const { cronLog } = require('../runtime/cronRunContext');
 const User = require("../models/User");
 const { StationAuditIssue } = require("../models/station-audits");
 const { emailQueue } = require("../queues/emailQueue");
@@ -54,13 +55,16 @@ async function unreadIssueCounts() {
 async function runStationAuditUnreadIssueReminder({ manual = false } = {}) {
   if (process.env.HOST !== "VPS" && manual !== true) {
     console.log("Skipping scheduled Station Audit unread issue reminder because HOST is not VPS.");
+    cronLog.skip('host_not_enabled');
     return;
   }
+  cronLog.info('Looking up unread Station Audit assignments');
   const counts = await unreadIssueCounts();
   if (!counts.length) {
     console.log(
       "Station Audit unread issue reminder: no unread assignments found",
     );
+    cronLog.skip('no_unread_assignments');
     return { users: 0, queued: 0, skipped: 0, failed: 0 };
   }
 
@@ -102,6 +106,14 @@ async function runStationAuditUnreadIssueReminder({ manual = false } = {}) {
 
   const summary = { users: counts.length, queued, skipped, failed };
   console.log("Station Audit unread issue reminders queued:", summary);
+  cronLog.info('Station Audit reminder email queue results', summary);
+  if (failed > 0) {
+    cronLog.error('Could not queue one or more Station Audit reminders', { failed });
+    if (queued > 0) cronLog.partial('some_reminders_failed_to_queue');
+    else cronLog.fail('reminders_failed_to_queue');
+  } else if (queued === 0) {
+    cronLog.skip('no_eligible_reminder_recipients');
+  }
   return summary;
 }
 
