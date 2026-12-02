@@ -37,7 +37,13 @@ describe('Cron Jobs routes', () => {
     historyQuery = makeQuery([firstRun, secondRun]);
     detailQuery = makeQuery({ ...firstRun, logs: [{ seq: 1, level: 'info', message: 'Cached one store' }] });
     jobs = {
-      find: vi.fn().mockReturnValue(makeQuery([{ _id: jobKey, name: 'Dashboard cache refresh', trackingEnabled: true }])),
+      find: vi.fn().mockReturnValue(makeQuery([
+        { _id: jobKey, name: 'Dashboard cache refresh', registered: true, trackingEnabled: true, manualEnabled: true },
+        { _id: 'notification-cleanup', registered: true, trackingEnabled: false, manualEnabled: true },
+        { _id: 'smart-fuel-sync', registered: true, trackingEnabled: true, manualEnabled: false },
+        { _id: 'weekly-ar-report', registered: false, trackingEnabled: true, manualEnabled: true },
+        { _id: 'hub-log-archive', registered: true, trackingEnabled: false, manualEnabled: true },
+      ])),
       exists: vi.fn().mockReturnValue({ maxTimeMS: vi.fn().mockResolvedValue({ _id: jobKey }) }),
     };
     runs = { find: vi.fn().mockReturnValue(historyQuery), findOne: vi.fn().mockReturnValue(detailQuery) };
@@ -111,7 +117,7 @@ describe('Cron Jobs routes', () => {
     const accepted = await post(`${baseUrl}/${jobKey}/runs`);
     expect(accepted.status).toBe(202);
     expect((await accepted.json()).run).toMatchObject({ id: firstRun._id, jobKey, status: 'queued', trigger: 'manual-ui' });
-    expect(enqueue).toHaveBeenCalledWith({ requestedBy: requesterId });
+    expect(enqueue).toHaveBeenCalledWith({ jobKey, requestedBy: requesterId, params: {} });
     expect(audit).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ resourceId: firstRun._id, statusCode: 202 }));
 
     enqueue.mockRejectedValueOnce({ status: 409, runId: firstRun._id });
@@ -123,5 +129,45 @@ describe('Cron Jobs routes', () => {
     const unconfirmed = await post(`${baseUrl}/${jobKey}/runs`);
     expect(unconfirmed.status).toBe(503);
     expect((await unconfirmed.json()).runId).toBe(firstRun._id);
+  });
+
+  it('uses the current allowlist even with older catalog flags and preserves eligibility checks', async () => {
+    const response = await fetch(baseUrl);
+    expect(response.status).toBe(200);
+    const { jobs: catalog } = await response.json();
+    expect(catalog[0].manual.fields).toEqual([]);
+    expect(catalog[1]).toMatchObject({ manualEnabled: false, manual: null });
+    expect(catalog[2].manualEnabled).toBe(true);
+    expect(catalog[2].manual).toMatchObject({
+      fields: [{ name: 'attempt', type: 'integer', min: 1, max: 3, defaultValue: 3 }],
+    });
+    expect(catalog[3]).toMatchObject({ manualEnabled: false, manual: null });
+    expect(catalog[4]).toMatchObject({ manualEnabled: false, manual: null });
+  });
+
+  it('uses the run grant for other eligible jobs and validates job-specific inputs', async () => {
+    const archive = `${baseUrl}/hub-log-archive/runs`;
+    const fuel = `${baseUrl}/smart-fuel-sync/runs`;
+    user = userWith(41);
+    expect((await post(archive, { type: 'access', safeDays: 2 })).status).toBe(403);
+    user = { ...userWith(41, 42), customPermissionsArray: [{ permId: 42, value: false }] };
+    expect((await post(fuel)).status).toBe(403);
+    user = userWith(42);
+    expect((await post(`${baseUrl}/fuel-inventory-current/runs`)).status).toBe(404);
+    expect((await post(`${baseUrl}/cycle-count-cso/runs`)).status).toBe(404);
+    expect((await post(archive, { type: 'both' })).status).toBe(400);
+    expect((await post(archive, { type: 'both', safeDays: '2' })).status).toBe(400);
+    expect((await post(archive, { type: 'everything', safeDays: 1 })).status).toBe(400);
+    expect((await post(fuel, { attempt: 4 })).status).toBe(400);
+    expect((await post(`${baseUrl}/station-audit-visitor-report/runs`, { date: '2026-02-30' })).status).toBe(400);
+    expect((await post(`${fuel}?attempt=2`)).status).toBe(400);
+    expect(enqueue).not.toHaveBeenCalled();
+
+    expect((await post(archive, { type: 'both', safeDays: 0 })).status).toBe(202);
+    expect(enqueue).toHaveBeenLastCalledWith({ jobKey: 'hub-log-archive', requestedBy: requesterId, params: { type: 'both', safeDays: 0 } });
+    expect((await post(fuel)).status).toBe(202);
+    expect(enqueue).toHaveBeenLastCalledWith({ jobKey: 'smart-fuel-sync', requestedBy: requesterId, params: { attempt: 3 } });
+    expect((await post(`${baseUrl}/cycle-count-weekly/runs`, { startDate: '2026-12-07' })).status).toBe(202);
+    expect(enqueue).toHaveBeenLastCalledWith({ jobKey: 'cycle-count-weekly', requestedBy: requesterId, params: { startDate: '2026-12-07' } });
   });
 });

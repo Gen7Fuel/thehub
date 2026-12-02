@@ -20,7 +20,7 @@ async function startBackground(io, onFailure) {
     require('../queues/priceScheduleQueue').initPriceScheduleWorker(io);
     require('../queues/writeOffAutomationQueue').initWriteOffAutomationWorker(io);
     require('../queues/stationAuditOrderQueue').initStationAuditOrderWorker(io);
-    require('./cronManualQueue').initCronManualWorker();
+    require('./cronManualQueue').initCronManualWorker(io);
     await require('./workers').startWorkers(onFailure);
   }
   if (runsSchedules()) {

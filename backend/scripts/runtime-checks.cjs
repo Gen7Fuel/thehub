@@ -47,23 +47,38 @@ test('worker starts explicitly, imports are idempotent, shutdown awaits processi
   assert.equal(runtime.snapshot().running, true);
   await runtime.closeWorkers(); assert.equal(closed, 1); assert.equal(runtime.snapshot().running, false);
 });
-function schedulerFixture(enabled = true) {
+function schedulerFixture(enabled = true, currentTime = Date.now()) {
   const callbacks = [], values = new Map(); let renew;
+  const catalogWrites = new Map();
+  class FixedDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [currentTime])); }
+    static now() { return currentTime; }
+  }
   const redis = {
     async set(key, value, ...args) { if (args.includes('NX') && values.has(key)) return null; values.set(key, value); return 'OK'; },
     async eval(script, n, key, value) { if (values.get(key) !== value) return 0; if (script.includes("'del'")) values.delete(key); return 1; },
   };
   const runtime = load('scheduler.js', {
     './role': { runsSchedules: () => enabled },
-    '../models/CronJob': { async updateOne() {} },
-    './cronRuns': { async trackScheduledRun(definition, date, handler) {
-      tracked.push({ definition, date });
-      return handler();
-    } },
+    '../models/CronJob': {
+      async updateOne({ _id }, { $set }) { catalogWrites.set(_id, $set.nextRunAt); },
+      async bulkWrite(operations) {
+        for (const { updateOne: { filter, update } } of operations) catalogWrites.set(filter._id, update.$set.nextRunAt);
+      },
+      async updateMany() {},
+    },
+    './cronRuns': {
+      async trackScheduledRun(definition, date, handler) {
+        tracked.push({ definition, date });
+        return handler();
+      },
+      async interruptStaleRuns() {},
+    },
+    './cronManualQueue': { async reconcileManualDispatch() {} },
     'node-cron': { schedule(expression, callback) { callbacks.push(callback); return { stop() {}, getNextRun: () => null }; } },
-  }, { setInterval(callback) { renew = callback; return 1; }, clearInterval() {} });
+  }, { Date: FixedDate, setInterval(callback) { renew ??= callback; return { unref() {} }; }, clearInterval() {} });
   const tracked = [];
-  return { runtime, redis, callbacks, values, tracked, renew: () => renew() };
+  return { runtime, redis, callbacks, values, tracked, catalogWrites, renew: () => renew() };
 }
 test('API and worker do not register cron timers, including manual report imports', () => {
   const f = schedulerFixture(false);
@@ -108,6 +123,28 @@ test('scheduler tracks the supported tick under its stable key and runs legacy c
   assert.equal(f.tracked[0].definition.key, 'dashboard-cache');
   assert.equal(f.tracked[0].definition.timezone, 'America/Toronto');
   assert.equal(f.tracked[0].date.toISOString(), date.toISOString());
+  await f.runtime.closeScheduler();
+});
+test('catalog calculates the next weekly date at startup and after a tick', async () => {
+  const f = schedulerFixture(true, Date.parse('2026-12-02T10:00:00Z'));
+  f.runtime.forModule('archiveOldNotification').schedule('0 0 * * 0', () => {}, { timezone: 'UTC' });
+  f.runtime.forModule('itemBkSanitizationCron').schedule('0 6 * * 6', () => {}, { timezone: 'America/Toronto' });
+  await f.runtime.startLease(f.redis, assert.fail);
+  await f.runtime.initializeCatalog();
+  assert.equal(f.catalogWrites.get('notification-cleanup').toISOString(), '2026-12-06T00:00:00.000Z');
+  assert.equal(f.catalogWrites.get('item-book-sanitization').toISOString(), '2026-12-05T11:00:00.000Z');
+
+  f.catalogWrites.clear();
+  await f.callbacks[0]({ date: new Date('2026-11-29T00:00:00Z') });
+  assert.equal(f.catalogWrites.get('notification-cleanup').toISOString(), '2026-12-06T00:00:00.000Z');
+  await f.runtime.closeScheduler();
+});
+test('catalog skips a weekly wall time missing during the spring clock change', async () => {
+  const f = schedulerFixture(true, Date.parse('2027-03-13T10:00:00Z'));
+  f.runtime.forModule('cycleCountWeeklyInstanceCron').schedule('0 2 * * 0', assert.fail, { timezone: 'America/Toronto' });
+  await f.runtime.startLease(f.redis, assert.fail);
+  await f.runtime.initializeCatalog();
+  assert.equal(f.catalogWrites.get('cycle-count-weekly').toISOString(), '2027-03-21T06:00:00.000Z');
   await f.runtime.closeScheduler();
 });
 test('queue worker claims a run once and persists the awaited result and its scoped logs', async () => {
@@ -158,6 +195,92 @@ test('a scheduled cache refresh records a skipped run when a manual run holds th
   assert.equal(attempted[1].status, 'skipped');
   assert.equal(attempted[1].reason, 'already_running');
   assert.equal(attempted[1].startedAt, undefined);
+});
+test('scheduled work continues when Mongo rejects its tracking record', async () => {
+  const errors = [];
+  const runtime = load('cronRuns.js', {
+    '../models/CronJob': {},
+    '../models/CronJobRun': { async create() { throw Object.assign(new Error('Write failed'), { code: 121 }); } },
+  }, { console: { error: (...args) => errors.push(args) } });
+  let calls = 0;
+  for (const key of ['dashboard-cache', 'gvm-card-sync']) {
+    await runtime.trackScheduledRun({ key }, new Date(), () => { calls++; });
+  }
+  assert.equal(calls, 2);
+  assert.equal(errors.length, 2);
+});
+test('manual dispatch accepts registered and tracked jobs even with an older catalog flag', async () => {
+  const legacyRow = { _id: 'smart-fuel-sync', registered: true, trackingEnabled: true,
+    manualEnabled: false, expression: '10 22 * * *', timezone: 'America/Toronto' };
+  const reserved = [];
+  const runtime = load('cronRuns.js', {
+    '../models/CronJob': { findOne(filter) {
+      return { async lean() { return Object.entries(filter).every(([key, value]) => legacyRow[key] === value) ? legacyRow : null; } };
+    } },
+    '../models/CronJobRun': { async create(fields) { reserved.push(fields); return fields; } },
+  });
+  const run = await runtime.reserveManualRun({ jobKey: legacyRow._id, queued: true, params: { attempt: 3 } });
+  assert.equal(run.status, 'queued');
+  assert.equal(run.timezone, legacyRow.timezone);
+  legacyRow.trackingEnabled = false;
+  await assert.rejects(runtime.reserveManualRun({ jobKey: legacyRow._id }), error => error.status === 503);
+  legacyRow.trackingEnabled = true;
+  legacyRow.registered = false;
+  await assert.rejects(runtime.reserveManualRun({ jobKey: legacyRow._id }), error => error.status === 503);
+  await assert.rejects(runtime.reserveManualRun({ jobKey: 'notification-cleanup' }), error => error.status === 404);
+  assert.equal(reserved.length, 1);
+});
+test('manual actions cover active runner-backed modules and use their own worker handlers', async () => {
+  const { CRON_MODULES } = require('../runtime/background');
+  const { getDefinition } = require('../runtime/cronRegistry');
+  const { getManualAction } = require('../runtime/cronManualActions');
+  const operations = require('../runtime/cronManualHandlers/operations');
+  const reports = require('../runtime/cronManualHandlers/reports');
+  const keys = [...CRON_MODULES, 'cycleCountWeeklyInstanceCron'].map(name => getDefinition(name, 0, '* * * * *', 'UTC'));
+  const enabled = keys.filter(definition => definition.manualEnabled).map(definition => definition.key).sort();
+  assert.deepEqual(enabled, [...Object.keys(operations), ...Object.keys(reports), 'dashboard-cache', 'gvm-card-sync'].sort());
+  assert.equal(getManualAction('notification-cleanup'), null);
+  assert.equal(getManualAction('cycle-count-cso'), null);
+  assert.equal(getManualAction('fuel-inventory-current'), null);
+
+  const genericDispatches = [], gvmDispatches = [], reserved = [], calls = [];
+  const runId = 'abcdefabcdefabcdefabcdef';
+  const io = {};
+  let processor;
+  const runtime = load('cronManualQueue.js', {
+    bullmq: { Queue: class { async add(...args) { genericDispatches.push(args); } } },
+    '../models/CronJobRun': {},
+    '../utils/redisClient': { status: 'ready' },
+    '../queues/gvmQueue': { gvmQueue: { async getJobs() { return []; } } },
+    '../cron_jobs/gvmCardSyncCron': { async enqueueGvmCardSync(options) { gvmDispatches.push(options); } },
+    './workers': { createWorker(_name, worker) { processor = worker; } },
+    './cronManualHandlers/operations': { 'cycle-count-weekly': (params, dependencies) => calls.push({ params, dependencies }) },
+    './cronRuns': {
+      dispatchError: status => Object.assign(new Error('dispatch error'), { status }),
+      async reserveManualRun(options) {
+        reserved.push(options);
+        return { _id: runId, queueJobId: `${options.jobKey}-${runId}` };
+      },
+      async executeQueuedRun(_id, key, handler) {
+        return handler(reserved.find(run => run.jobKey === key));
+      },
+    },
+  });
+  runtime.initCronManualWorker(io);
+  await assert.rejects(runtime.enqueueManualCron({ jobKey: 'notification-cleanup' }), error => error.status === 404);
+  await runtime.enqueueManualCron({ jobKey: 'cycle-count-weekly', params: { startDate: '2026-12-07' } });
+  await processor({ name: 'cycle-count-weekly', data: { runId } });
+  assert.equal(genericDispatches[0][0], 'cycle-count-weekly');
+  assert.equal(genericDispatches[0][1].runId, runId);
+  assert.equal(calls[0].params.startDate, '2026-12-07');
+  assert.equal(calls[0].dependencies.io, io);
+
+  await runtime.enqueueManualCron({ jobKey: 'gvm-card-sync', requestedBy: 'operator', trigger: 'manual-api' });
+  assert.equal(genericDispatches.length, 1);
+  assert.equal(gvmDispatches[0].cronRunId, runId);
+  assert.equal(gvmDispatches[0].jobId, `gvm-card-sync-${runId}`);
+  assert.equal(reserved[1].trigger, 'manual-api');
+  assert.throws(() => processor({ name: 'gvm-card-sync', data: { runId } }), /Unknown manual cron job/);
 });
 test('socket bridge preserves private room routing and rejects unexpected events', async () => {
   const subscriber = new EventEmitter(); subscriber.subscribe = async () => {}; subscriber.quit = async () => {};

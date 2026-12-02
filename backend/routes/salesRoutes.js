@@ -281,9 +281,9 @@ router.post('/refresh-dashboard-cache', requirePermission('settings'), async (re
     return res.status(400).json({ error: 'Invalid site' });
   }
   try {
-    const { executeRun, reserveDashboardRun } = require('../runtime/cronRuns');
+    const { executeRun, reserveManualRun } = require('../runtime/cronRuns');
     const { runDashboardCache } = require('../cron_jobs/dashboardCacheCron');
-    const run = await reserveDashboardRun({ requestedBy: req.user._id, site });
+    const run = await reserveManualRun({ jobKey: 'dashboard-cache', requestedBy: req.user._id, site });
     const { result } = await executeRun(run, () => runDashboardCache({ site }));
     if (site) {
       if (!result.targeted) return res.status(404).json({ error: 'Site not found' });

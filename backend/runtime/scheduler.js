@@ -1,4 +1,6 @@
 const cron = require('node-cron');
+const { parseExpression } = require('cron-parser');
+const { DateTime } = require('luxon');
 const crypto = require('node:crypto');
 const { runsSchedules } = require('./role');
 const { getDefinition } = require('./cronRegistry');
@@ -33,6 +35,29 @@ async function startLease(connection, onLost) {
     finally { clearTimeout(timeout); renewing = false; }
   }, 8000);
 }
+
+function nextCatalogRun(task, { expression, timezone }) {
+  const fields = expression.trim().split(/\s+/);
+  // node-cron 4.2.1 can jump years when looking ahead to a weekday. Its
+  // day-of-month + weekday matching differs from cron-parser's, so leave
+  // expressions constrained on both fields with node-cron.
+  if (fields.at(-1) === '*' || fields.at(-3) !== '*') return task.getNextRun();
+
+  try {
+    const dates = parseExpression(expression, { currentDate: new Date(), tz: timezone });
+    const { hour, minute, second } = dates.fields;
+    for (;;) {
+      const next = dates.next().toDate();
+      const local = DateTime.fromJSDate(next, { zone: timezone });
+      // Skip times the parser rolled forward across a daylight-saving gap.
+      if (hour.includes(local.hour) && minute.includes(local.minute) && second.includes(local.second)) return next;
+    }
+  } catch (error) {
+    console.warn('[cron tracker] Could not calculate next weekday occurrence', expression, timezone, error.name);
+    return task.getNextRun();
+  }
+}
+
 function forModule(name) {
   let index = 0;
   return { schedule(expression, callback, options = {}) {
@@ -53,7 +78,7 @@ function forModule(name) {
           return require('./cronRuns').trackScheduledRun(definition, date, () => callback(context));
         });
         const nextOccurrence = definition && require('../models/CronJob').updateOne({ _id: definition.key },
-          { $set: { nextRunAt: task.getNextRun() } }).catch(error => {
+          { $set: { nextRunAt: nextCatalogRun(task, definition) } }).catch(error => {
           console.error('[cron tracker] Could not update next occurrence', definition.key, error.code || error.name);
         });
         const run = Promise.allSettled([execution, nextOccurrence]);
@@ -80,7 +105,7 @@ async function initializeCatalog() {
   const operations = [...definitions].map(([id, { key, ...definition }]) => {
     keys.push(key);
     return { updateOne: { filter: { _id: key }, upsert: true,
-      update: { $set: { ...definition, nextRunAt: tasks.get(id).getNextRun() } },
+      update: { $set: { ...definition, nextRunAt: nextCatalogRun(tasks.get(id), definition) } },
     } };
   });
   if (operations.length) await CronJob.bulkWrite(operations);
@@ -92,7 +117,7 @@ async function initializeCatalog() {
     if (!isLeader() || recovery) return;
     const run = Promise.allSettled([
       require('./cronRuns').interruptStaleRuns(),
-      require('./cronManualQueue').reconcileDashboardDispatch(),
+      require('./cronManualQueue').reconcileManualDispatch(),
     ]).then(results => {
       for (const result of results) {
         if (result.status === 'rejected') console.error('[cron tracker] Recovery failed', result.reason.code || result.reason.name);

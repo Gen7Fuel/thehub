@@ -1,7 +1,7 @@
 const { Types } = require('mongoose');
 const CronJob = require('../models/CronJob');
 const CronJobRun = require('../models/CronJobRun');
-const { DASHBOARD_CACHE, GVM_CARD_SYNC } = require('./cronRegistry');
+const { GVM_CARD_SYNC, getManualAction } = require('./cronManualActions');
 const { createRunContext, runContext } = require('./cronRunContext');
 
 const RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
@@ -10,26 +10,27 @@ const STALE_MS = 10 * 60 * 1000;
 
 const expiresAfter = date => new Date(date.getTime() + RETENTION_MS);
 
-function dispatchError(status, runId) {
-  return Object.assign(new Error('Dashboard cache dispatch could not be accepted'), { status, runId });
+function dispatchError(status, runId, queueJobId) {
+  return Object.assign(new Error('Cron dispatch could not be accepted'), { status, runId, queueJobId });
 }
 
-async function reserveDashboardRun({ requestedBy, site, queued }) {
-  const job = await CronJob.findOne({ _id: DASHBOARD_CACHE, registered: true, manualEnabled: true }).lean();
+async function reserveManualRun({ jobKey, requestedBy, site, params, queued = false, trigger = 'manual-api' }) {
+  if (!getManualAction(jobKey)) throw dispatchError(404);
+  const job = await CronJob.findOne({ _id: jobKey, registered: true, trackingEnabled: true }).lean();
   if (!job) throw dispatchError(503);
   const _id = new Types.ObjectId();
   const requestedAt = new Date();
-  const state = queued ? { status: 'queued', queueJobId: `dashboard-cache-${_id}` }
+  const state = queued ? { status: 'queued', queueJobId: `${jobKey}-${_id}` }
     : { status: 'running', startedAt: requestedAt, heartbeatAt: requestedAt };
   try {
-    return await CronJobRun.create({ _id, requestedAt, requestedBy, site, jobKey: DASHBOARD_CACHE,
-      ...state, trigger: queued ? 'manual-ui' : 'manual-api', exclusive: true,
+    return await CronJobRun.create({ _id, requestedAt, requestedBy, site, params, jobKey,
+      ...state, trigger, exclusive: true,
       expression: job.expression, timezone: job.timezone,
     });
   } catch (error) {
     if (error.code !== 11000) throw error;
-    const activeRun = await CronJobRun.findOne({ jobKey: DASHBOARD_CACHE, exclusive: true }).select('_id').lean();
-    throw dispatchError(409, activeRun ? String(activeRun._id) : undefined);
+    const activeRun = await CronJobRun.findOne({ jobKey, exclusive: true }).select('_id queueJobId').lean();
+    throw dispatchError(409, activeRun ? String(activeRun._id) : undefined, activeRun?.queueJobId);
   }
 }
 
@@ -47,7 +48,7 @@ function snapshot(context) {
 
 async function executeRun(run, handler) {
   const context = createRunContext(run._id);
-  context.append('info', 'Run started', { trigger: run.trigger });
+  context.append('info', 'Run started', { trigger: run.trigger, ...run.params });
   const elapsedFrom = performance.now();
   const filter = { _id: run._id, status: 'running' };
   let writing;
@@ -96,6 +97,7 @@ async function executeQueuedRun(runId, jobKey, handler) {
 
 async function trackScheduledRun(definition, scheduledFor, handler) {
   const now = new Date();
+  const exclusive = Boolean(getManualAction(definition.key));
   const fields = {
     jobKey: definition.key,
     requestedAt: now,
@@ -107,30 +109,29 @@ async function trackScheduledRun(definition, scheduledFor, handler) {
   const deferred = definition.key === GVM_CARD_SYNC;
   let run;
   try {
-    run = await CronJobRun.create(deferred ? { ...fields, status: 'queued' } : {
-      ...fields, status: 'running', startedAt: now, heartbeatAt: now,
-      exclusive: definition.key === DASHBOARD_CACHE,
+    run = await CronJobRun.create(deferred ? { ...fields, status: 'queued', exclusive } : {
+      ...fields, status: 'running', startedAt: now, heartbeatAt: now, exclusive,
     });
   } catch (error) {
     if (error.code === 11000) {
-      if (definition.key === DASHBOARD_CACHE) {
+      if (exclusive) {
         await CronJobRun.create({ ...fields, ...terminalFields('skipped', 'already_running'),
-          logs: [{ seq: 1, at: now, level: 'info', message: 'Cache refresh skipped because a run is already active' }],
+          logs: [{ seq: 1, at: now, level: 'info', message: 'Scheduled run skipped because this job is already active' }],
         }).catch(error => { if (error.code !== 11000) diagnostic('Could not record overlapping run', error); });
       }
       return;
     }
     diagnostic('Could not create scheduled run', error);
-    if (definition.key !== DASHBOARD_CACHE) return handler();
-    throw error;
+    return handler();
   }
 
   if (!deferred) return executeRun(run, handler);
 
   // The GVM worker owns the actual start and finish timestamps.
   const dispatch = createRunContext(run._id);
+  let queueJobId;
   try {
-    await runContext.run(dispatch, handler);
+    queueJobId = await runContext.run(dispatch, handler);
   } catch (error) {
     await CronJobRun.updateOne({ _id: run._id, status: 'queued' }, { $set: {
       ...terminalFields('failed', 'dispatch_failed'),
@@ -138,6 +139,8 @@ async function trackScheduledRun(definition, scheduledFor, handler) {
     } });
     throw error;
   }
+  if (queueJobId) await CronJobRun.updateOne({ _id: run._id }, { $set: { queueJobId } })
+    .catch(error => diagnostic('Could not save scheduled queue reference', error));
 }
 
 async function interruptStaleRuns(now = new Date()) {
@@ -150,5 +153,5 @@ async function interruptStaleRuns(now = new Date()) {
 }
 
 module.exports = {
-  dispatchError, executeRun, executeQueuedRun, expiresAfter, interruptStaleRuns, reserveDashboardRun, trackScheduledRun,
+  dispatchError, executeRun, executeQueuedRun, expiresAfter, interruptStaleRuns, reserveManualRun, trackScheduledRun,
 };

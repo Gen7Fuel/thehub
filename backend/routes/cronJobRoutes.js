@@ -2,12 +2,12 @@ const express = require('express');
 const { Types } = require('mongoose');
 const CronJob = require('../models/CronJob');
 const CronJobRun = require('../models/CronJobRun');
-const { DASHBOARD_CACHE } = require('../runtime/cronRegistry');
+const { getManualAction, parseManualParams } = require('../runtime/cronManualActions');
 const { requirePermission } = require('../utils/requirePermission');
 
 const VIEW_PERMISSION = 'settings.cronJobs.view';
 const RUN_PERMISSION = 'settings.cronJobs.run';
-const JOB_FIELDS = '_id name description expression timezone registered trackingEnabled manualEnabled nextRunAt';
+const JOB_FIELDS = '_id name description expression timezone registered trackingEnabled nextRunAt';
 const RUN_FIELDS = '_id jobKey status trigger requestedAt scheduledFor startedAt finishedAt interruptedAt durationMs reason droppedLogs';
 const NEWEST_FIRST = { requestedAt: -1, _id: -1 };
 const QUERY_TIMEOUT_MS = 5000;
@@ -56,7 +56,7 @@ function createCronJobRouter({
   jobs = CronJob,
   runs = CronJobRun,
   readPermissionMap,
-  enqueue = options => require('../runtime/cronManualQueue').enqueueDashboardCache(options),
+  enqueue = options => require('../runtime/cronManualQueue').enqueueManualCron(options),
   audit = (req, entry) => require('../middleware/changeLogger').logChange(req, entry),
 } = {}) {
   const router = express.Router();
@@ -73,7 +73,9 @@ function createCronJobRouter({
       const catalog = await jobs.find({}).select(JOB_FIELDS).sort({ registered: -1, name: 1 }).maxTimeMS(QUERY_TIMEOUT_MS).lean();
       const withLastRun = await Promise.all(catalog.map(async ({ _id: key, ...job }) => {
         const last = await runs.findOne({ jobKey: key }).select(RUN_FIELDS).sort(NEWEST_FIRST).maxTimeMS(QUERY_TIMEOUT_MS).lean();
-        return { key, ...job, lastRun: last ? toRun(last) : null };
+        // Older catalog rows can still have the Dashboard-only manual flags.
+        const manual = job.registered && job.trackingEnabled ? getManualAction(key) : null;
+        return { key, ...job, manualEnabled: Boolean(manual), manual, lastRun: last ? toRun(last) : null };
       }));
       return res.json({ jobs: withLastRun });
     } catch (error) {
@@ -116,7 +118,7 @@ function createCronJobRouter({
 
     try {
       const run = await runs.findOne({ _id: new Types.ObjectId(runId), jobKey: key })
-        .select(`${RUN_FIELDS} requestedBy site logs`).maxTimeMS(QUERY_TIMEOUT_MS).lean();
+        .select(`${RUN_FIELDS} requestedBy site params logs`).maxTimeMS(QUERY_TIMEOUT_MS).lean();
       if (!run) return res.status(404).json({ message: 'Cron job run not found.' });
       return res.json({ run: toRun(run) });
     } catch (error) {
@@ -125,18 +127,22 @@ function createCronJobRouter({
   });
 
   router.post('/:key/runs', canRun, async (req, res) => {
-    const { key } = req.params;
-    if (key !== DASHBOARD_CACHE) return res.status(404).json({ message: 'This cron job is unavailable for manual execution.' });
-    if (Object.keys(req.query).length || (req.body !== undefined &&
-      (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || Object.keys(req.body).length))) {
-      return res.status(400).json({ message: 'The dashboard cache run does not accept parameters.' });
+    const jobKey = req.params.key;
+    const action = getManualAction(jobKey);
+    if (!action) return res.status(404).json({ message: 'This cron job is unavailable for manual execution.' });
+    let params;
+    try {
+      if (Object.keys(req.query).length) throw new Error('Send run parameters in the request body.');
+      params = parseManualParams(action, req.body);
+    } catch (error) {
+      return res.status(400).json({ message: error.message });
     }
 
     const requestedAt = new Date();
     try {
-      const { runId, requestedAt: queuedAt } = await enqueue({ requestedBy: req.user._id });
+      const { runId, requestedAt: queuedAt } = await enqueue({ jobKey, requestedBy: req.user._id, params });
       res.status(202).json({ run: {
-        id: String(runId), jobKey: key, trigger: 'manual-ui', status: 'queued', requestedAt: queuedAt ?? requestedAt,
+        id: String(runId), jobKey, trigger: 'manual-ui', status: 'queued', requestedAt: queuedAt ?? requestedAt,
       } });
       void Promise.resolve().then(() => audit(req, {
         action: 'create',
@@ -144,18 +150,21 @@ function createCronJobRouter({
         resourceId: runId,
         success: true,
         statusCode: 202,
-        message: 'Dashboard cache refresh requested',
+        message: `Manual cron run requested for ${jobKey}`,
         source: 'settings.cronJobs',
       })).catch(error => console.error('[cron jobs] Manual request audit failed', error.code || error.name));
     } catch (error) {
       if (error.status === 409) {
-        return res.status(409).json({ message: 'A dashboard cache run is already queued or running.', runId: error.runId });
+        return res.status(409).json({ message: 'This cron job is already queued or running.', runId: error.runId });
+      }
+      if (error.status === 404) {
+        return res.status(404).json({ message: 'This cron job is unavailable for manual execution.' });
       }
       if (error.status === 503 && error.runId) {
         return res.status(503).json({ message: 'Could not confirm dispatch. Check this run in the history.', runId: error.runId });
       }
-      console.error('[cron jobs] Dashboard cache queue failed', error.code || error.name);
-      return res.status(503).json({ message: 'The dashboard cache refresh queue is unavailable.' });
+      console.error('[cron jobs] Manual queue failed', jobKey, error.code || error.name);
+      return res.status(503).json({ message: 'The cron job queue is unavailable.' });
     }
   });
 

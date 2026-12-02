@@ -36,17 +36,23 @@ is also required. The Hub Logs endpoint enforces `settings.hubLogs` independentl
 
 The Cron Jobs page lists configured jobs, schedules, and available run history.
 On an existing installation, open **Settings → Permissions**, edit the `settings`
-module, add a `cronJobs` branch with two children named `view` and `run`, and save
+module, add a `cronJobs` branch with children named `view` and `run`, and save
 the module. In **Settings → Roles** or the applicable user permissions, grant
 `settings.cronJobs.view` for the catalog and run history. Grant
-`settings.cronJobs.run` to operators who can queue Dashboard Cache Refresh.
+`settings.cronJobs.run` to operators who can start any eligible job.
 The Settings navigation also requires access to the parent `settings` module.
 
 MongoDB stores job definitions in `cron_jobs` and tracked executions in
 `cron_job_runs`. A run records its trigger, timing, outcome, and available log
-events. The Dashboard Cache Refresh action queues a run and returns its ID. If a
-run is already queued or running, the API returns its ID with HTTP 409. Use the
-run history to check the outcome. The scheduler publishes the catalog on startup.
+events. Run now uses the existing runner for each eligible job. Operations show
+their scope and inputs before queueing. Dashboard Cache Refresh queues in one
+click. The API returns the run ID so the operator can follow its progress. If
+the same job is queued or running, the API returns HTTP
+409 and the tracked run ID when available. The scheduler publishes the catalog
+on startup. The API determines manual actions from the current code registry
+for jobs that are registered and tracked. Deploy the API, worker, and scheduler
+from the same release when adding or changing job handlers. In development
+Compose the worker and scheduler load changes when restarted.
 Terminal history expires after 90 days. Jobs with tracking disabled still show
 their schedule in the catalog.
 

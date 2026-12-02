@@ -18,6 +18,7 @@ const schema = new mongoose.Schema({
   trigger: { type: String, enum: ['scheduled', 'manual-ui', 'manual-api'], required: true },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   site: String,
+  params: mongoose.Schema.Types.Mixed,
   expression: String,
   timezone: String,
   scheduledFor: Date,

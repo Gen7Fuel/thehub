@@ -1,5 +1,4 @@
-const DASHBOARD_CACHE = 'dashboard-cache';
-const GVM_CARD_SYNC = 'gvm-card-sync';
+const { DASHBOARD_CACHE, GVM_CARD_SYNC, getManualAction } = require('./cronManualActions');
 const scheduleOnlyModules = new Set(['archiveOldNotification', 'cycleCountCron']);
 
 const jobsByModule = {
@@ -31,7 +30,7 @@ function getDefinition(moduleName, index, expression, timezone) {
   const [key, name, description] = jobsByModule[moduleName];
   return {
     key, name, description, expression, timezone, registered: true,
-    manualEnabled: key === DASHBOARD_CACHE,
+    manualEnabled: Boolean(getManualAction(key)),
     trackingEnabled: !scheduleOnlyModules.has(moduleName),
   };
 }
