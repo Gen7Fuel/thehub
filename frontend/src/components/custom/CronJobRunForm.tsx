@@ -1,5 +1,5 @@
 import { useId, useState, type FormEvent } from 'react'
-import type { CronManualAction, CronManualField, CronManualParameters } from '@/api/cron-jobs/cron-jobs.api'
+import type { CronManualAction, CronManualField, CronManualParameters } from '@/api/cron-jobs/cron-jobs.service'
 import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'

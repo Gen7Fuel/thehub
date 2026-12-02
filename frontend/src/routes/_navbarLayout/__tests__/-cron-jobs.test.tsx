@@ -13,7 +13,7 @@ vi.mock('@/api/core/clients', () => ({ apiClient: { get: mocks.get, post: mocks.
 vi.mock('@/context/AuthContext', () => ({ useAuth: mocks.useAuth }))
 
 import { Route } from '../settings/cron-jobs'
-import type { CronJob, CronRun } from '@/api/cron-jobs/cron-jobs.api'
+import type { CronJob, CronRun } from '@/api/cron-jobs/cron-jobs.service'
 import { ApiError } from '@/api/core/errors'
 
 const waitForRoute = { timeout: 5_000 }

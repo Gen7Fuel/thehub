@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
-import { cronJobErrorMessage, cronJobsApi, cronRunFromError, type CronJob, type CronRun, type CronRunStatus } from '@/api/cron-jobs/cron-jobs.api'
+import { cronJobErrorMessage, cronJobsService, cronRunFromError, type CronJob, type CronRun, type CronRunStatus } from '@/api/cron-jobs/cron-jobs.service'
 import { CronJobRunForm } from '@/components/custom/CronJobRunForm'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -100,13 +100,13 @@ function CronJobsBrowser({ userKey, canRun }: { userKey?: string; canRun: boolea
   const catalogKey = [...keyPrefix, 'catalog'] as const
   const catalog = useQuery({
     queryKey: catalogKey,
-    queryFn: ({ signal }) => cronJobsApi.list(signal),
+    queryFn: ({ signal }) => cronJobsService.list(signal),
     gcTime: 0,
     retry: false,
     refetchInterval: ({ state }) => state.data?.jobs.some(({ lastRun }) => isActive(lastRun)) ? ACTIVE_REFRESH_MS : CATALOG_REFRESH_MS,
   })
   const requestRun = useMutation({
-    mutationFn: cronJobsApi.run,
+    mutationFn: cronJobsService.run,
     onSuccess: ({ run }, { jobKey }) => {
       queryClient.setQueryData<{ jobs: CronJob[] }>(catalogKey, (data) => data && ({
         jobs: data.jobs.map((job) => job.key === jobKey ? { ...job, lastRun: run } : job),
@@ -266,7 +266,7 @@ function JobRuns({ userKey, job, selectedRun, onSelectRun }: {
   const timezone = displayTimezone(job.timezone)
   const history = useQuery({
     queryKey: ['cron-jobs', userKey, 'history', job.key, cursor],
-    queryFn: ({ signal }) => cronJobsApi.history(job.key, cursor, signal),
+    queryFn: ({ signal }) => cronJobsService.history(job.key, cursor, signal),
     enabled: !selectedRun,
     gcTime: 0,
     retry: false,
@@ -348,7 +348,7 @@ function RunDetails({ userKey, job, selection, timezone }: {
 }) {
   const details = useQuery({
     queryKey: ['cron-jobs', userKey, 'details', job.key, selection.id],
-    queryFn: ({ signal }) => cronJobsApi.detail(job.key, selection.id, signal),
+    queryFn: ({ signal }) => cronJobsService.detail(job.key, selection.id, signal),
     gcTime: 0,
     retry: false,
     refetchInterval: ({ state }) => isActive(state.data?.run ?? selection.summary) ? ACTIVE_REFRESH_MS : false,
