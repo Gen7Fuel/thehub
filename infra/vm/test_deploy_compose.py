@@ -36,12 +36,13 @@ class Fixture:
         self.stopped = {}
         self.helpers = set()
         self.calls = []
+        self.queue_images = []
         self.fail_at = None
         self.timeout_at = None
         self.prepare_timeout = False
         self.restarting = None
         self.resume_fails = False
-        self.queue_inventory_changes = False
+        self.queue_inventory_changes = None
         self.migrations_change = False
 
     def manifest(self, generation, fill):
@@ -77,8 +78,8 @@ class Fixture:
             assert '--network' in args and 'none' in args
             names = ['fixture-email']
             new = f'sha256:{"b" * 64}' in ' '.join(args)
-            if self.queue_inventory_changes and new:
-                names.append('fixture-unreviewed')
+            if self.queue_inventory_changes is not None and new:
+                names = self.queue_inventory_changes
             return json.dumps({'queues': names, 'migrations': {'fixture.js': 'changed' if self.migrations_change and new else 'original'}})
         assert args[:2] == ['docker', 'compose']
         operation = next(name for name in ('ps', 'config', 'up', 'stop', 'run') if name in args)
@@ -92,6 +93,7 @@ class Fixture:
         if operation == 'run':
             phase = args[-1]
             self.calls.append(('queue', phase))
+            self.queue_images.append(env['BACKEND_IMAGE'])
             if phase == 'prepare' and self.prepare_timeout:
                 self.helpers.add(args[args.index('--name') + 1])
                 raise release.UncertainCommand('Synthetic queue helper timeout')
@@ -240,11 +242,33 @@ class DeployComposeTests(unittest.TestCase):
             fixture.deploy(fixture.previous)
 
     def test_queue_inventory_change_is_blocked_before_pause(self):
+        for queues in ([], ['fixture-renamed'], ['fixture-email', 'fixture-email']):
+            with self.subTest(queues=queues), TemporaryDirectory() as directory:
+                fixture = Fixture(Path(directory), 'hub')
+                fixture.queue_inventory_changes = queues
+                with self.assertRaisesRegex(release.ReleaseError, 'queue inventory change'):
+                    fixture.deploy(fixture.request('backend'))
+                self.assertTrue(all(call[0] == 'pull' for call in fixture.calls))
+
+    def test_added_queue_uses_candidate_helper_for_prepare_and_resume(self):
         fixture = Fixture(self.root, 'hub')
-        fixture.queue_inventory_changes = True
-        with self.assertRaisesRegex(release.ReleaseError, 'queue inventory change'):
-            fixture.deploy(fixture.request('backend'))
-        self.assertTrue(all(call[0] == 'pull' for call in fixture.calls))
+        fixture.queue_inventory_changes = ['fixture-email', 'cronManualQueue']
+        request = fixture.request('backend')
+        self.assertEqual(fixture.deploy(request), 'GEN7_DEPLOY_OK hub 2 1')
+        self.assertEqual(fixture.queue_images, [request['images']['backend']['image']] * 2)
+
+    def test_added_queue_uses_candidate_checkpoint_on_rollback(self):
+        fixture = Fixture(self.root, 'hub')
+        running = dict(fixture.running)
+        fixture.queue_inventory_changes = ['fixture-email', 'cronManualQueue']
+        fixture.fail_at = 'worker'
+        request = fixture.request('backend')
+        with self.assertRaisesRegex(release.ReleaseError, 'previous images and queue state were restored'):
+            fixture.deploy(request)
+        self.assertEqual(fixture.running, running)
+        self.assertEqual(fixture.queue_images, [request['images']['backend']['image']] * 2)
+        self.assertEqual(json.loads(fixture.active.read_text()), fixture.previous)
+        self.assertFalse((fixture.work / 'queue-checkpoint').exists())
 
     def test_new_database_migration_is_blocked_before_pause(self):
         fixture = Fixture(self.root, 'hub')

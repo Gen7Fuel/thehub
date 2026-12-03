@@ -194,6 +194,7 @@ class ComposeRelease:
             for service in self.spec['roles'][role][2]:
                 require(rendered[service]['image'] == selected['images'][role]['image'], f'Unexpected image for {service}.')
         backend = self.app == 'hub' and 'backend' in roles
+        queue_release = previous
         if backend:
             require(not (self.state / 'queue-checkpoint').exists(), 'Existing Hub queue checkpoint requires review.')
             require(str(rendered['backend'].get('environment', {}).get('RUN_PG_MIGRATIONS', '')).lower() != 'true',
@@ -201,12 +202,19 @@ class ComposeRelease:
             images = (previous['images']['backend']['image'], selected['images']['backend']['image'])
             contracts = [json.loads(self.docker('run', '--rm', '--pull', 'never', '--network', 'none',
                                                 '--entrypoint', 'node', image, '-e', HUB_CONTRACT)) for image in images]
-            require(contracts[0]['queues'] == contracts[1]['queues'], 'A queue inventory change requires a coordinated deployment.')
+            old_queues, new_queues = (contract['queues'] for contract in contracts)
+            require(len(set(new_queues)) == len(new_queues)
+                    and [name for name in new_queues if name in old_queues] == old_queues,
+                    'A queue inventory change requires a coordinated deployment.')
+            if new_queues != old_queues:
+                # Use the same superset for the checkpoint and its restoration,
+                # even if the application containers roll back to the old image.
+                queue_release = selected
             require(contracts[0]['migrations'] == contracts[1]['migrations'], 'A database migration requires a coordinated deployment.')
         pending = self.state / 'pending.json'
         write_state(pending, {'previous': previous, 'requested': selected})
         if backend:
-            self.queues(previous, request, 'prepare')
+            self.queues(queue_release, request, 'prepare')
         web = tuple(service for service in services if service not in ('worker', 'scheduler'))
         try:
             if backend:
@@ -226,13 +234,13 @@ class ComposeRelease:
                 self.start(previous, ('scheduler',))
             self.assert_running(previous, roles)
             if backend:
-                self.queues(previous, request, 'resume')
+                self.queues(queue_release, request, 'resume')
                 (self.state / 'queue-checkpoint' / 'state.json').unlink()
                 (self.state / 'queue-checkpoint').rmdir()
             pending.unlink()
             raise ReleaseError('Candidate failed. The previous images and queue state were restored.') from None
         if backend:
-            self.queues(previous, request, 'resume')
+            self.queues(queue_release, request, 'resume')
         return selected
 
 
