@@ -5,7 +5,59 @@ const ctx = (source: string, action: 'read' | 'create' | 'update', message: stri
   permission, actionContext: { source, action, resourceType: 'invoice-upload', message },
 })
 
+export type InvoicePhotoCheck =
+  | { quality: 'retake'; score: number }
+  | { quality: 'warning' | 'clear'; score: number; checkToken: string }
+
+type InvoicePhotoStatus =
+  | { status: 'ready'; name: string; score: number }
+  | { status: 'uploading' | 'failed' }
+
+export type InvoicePhotoMode = 'create' | 'edit'
+export type InvoicePage =
+  | { preview: string; name: string }
+  | { preview: string; uploadId: string }
+
+const photoContext = (mode: InvoicePhotoMode, action: 'read' | 'create' | 'update', message: string) =>
+  mode === 'edit'
+    ? ctx('upload-invoice.detail', action === 'read' ? 'read' : 'update', message, 'uploadInvoice.list')
+    : ctx('upload-invoice.form', action, message)
+
+async function waitForPhoto(uploadId: string, mode: InvoicePhotoMode): Promise<{ uploadId: string; name: string }> {
+  const signal = AbortSignal.timeout(120_000)
+  const options = { ...photoContext(mode, 'read', 'Invoice photo upload checked'), signal }
+  while (!signal.aborted) {
+    const photo = await invoiceUploadApi.photoStatus<InvoicePhotoStatus>(uploadId, options)
+    if (photo.status === 'ready') return { uploadId, name: photo.name }
+    if (photo.status === 'failed') throw new Error('Photo upload failed. Open this page and retake it.')
+    await new Promise(resolve => setTimeout(resolve, 1000))
+  }
+  throw new Error('The photo is still uploading. Try submitting again shortly.')
+}
+
 export const invoiceUploadService = {
+  checkPhoto(file: File, signal: AbortSignal, mode: InvoicePhotoMode) {
+    return invoiceUploadApi.postPhoto<InvoicePhotoCheck>('photos/check', file, {
+      ...photoContext(mode, 'create', 'Invoice photo checked'),
+      signal,
+    })
+  },
+  keepPhoto(file: File, checkToken: string, signal: AbortSignal, mode: InvoicePhotoMode) {
+    return invoiceUploadApi.postPhoto<{ uploadId: string }>('photos', file, {
+      ...photoContext(mode, 'create', 'Invoice photo queued'),
+      signal,
+    }, checkToken)
+  },
+  resolvePhotos(pages: InvoicePage[], mode: InvoicePhotoMode) {
+    return Promise.all(pages.map(async (page, index) => {
+      if ('name' in page) return page.name
+      try {
+        return await waitForPhoto(page.uploadId, mode)
+      } catch (error) {
+        throw new Error(`Page ${index + 1}: ${error instanceof Error ? error.message : 'Upload could not be checked.'}`)
+      }
+    }))
+  },
   vendors<T>() { return invoiceUploadApi.vendors<T>(ctx('upload-invoice.form', 'read', 'Invoice vendor list loaded for invoice entry')) },
   list<T>(query: Record<string, unknown>, site: string, from?: string, to?: string) {
     const range = from || to ? ` from ${from || 'start'} to ${to || 'end'}` : ''
