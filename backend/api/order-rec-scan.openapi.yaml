@@ -60,11 +60,8 @@ paths:
         zero units per case; case quantities are preserved. This endpoint is not
         idempotent: if a response is lost after saving, check List before retrying.
 
-        Ordering limit: each quantity is checked again on the server against the item's
-        orderLimit (see ScanItem). A line above its limit is refused with 409 unless the
-        user has orderRec.workflow (head office), in which case it is saved and the
-        override is recorded in the change log. If the reporting database cannot be read
-        within 8 seconds the limit cannot be checked and the order is allowed (logged).
+        Suggested quantities are advisory. Users can save quantities above the suggestion,
+        or save when the suggestion is unavailable.
       requestBody:
         required: true
         content:
@@ -105,7 +102,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Store not found }
-        '409': { description: Item removed from this store, product codes are missing or duplicated, or a quantity is over the item's ordering limit (store users only) }
+        '409': { description: Item removed from this store or product codes are missing or duplicated }
         '500': { description: Creation failed; draft should be retained }
   /api/order-rec/{id}/vendor:
     patch:
@@ -190,29 +187,30 @@ components:
           type: number
           nullable: true
           description: >-
-            onHandQty divided by avgDailySales, one decimal. 0 when nothing is on hand. Null when on hand
-            or sales is unknown, or when nothing sold in the last 30 days (see noRecentSales).
+            On-hand units divided by avgDailySales, rounded to one decimal for display.
+            Negative inventory displays as zero days.
+            Null when on-hand units are unavailable or average daily sales are unavailable or zero.
         avgDailySales:
           type: number
           nullable: true
-          description: Average units sold per day over the last 30 days, from the latest sales row for this store and item.
+          description: Total Sold Qty divided by Day_Duration from the latest Last7 row in CSO.Inventory_TimeFrame for this store and item.
         noRecentSales:
           type: boolean
-          description: True when the item sold nothing in the last 30 days (or has no sales history), so days on hand is not meaningful.
+          description: True when the selected Last7 sales data establishes zero units sold.
         salesAsOf:
           type: string
           nullable: true
           description: Date (YYYY-MM-DD) of the sales row used for avgDailySales.
-        orderLimit:
+        suggestedLimit:
           type: object
           nullable: true
           description: >-
-            Most cases a store may order, from the item's target days of stock (CSO.Ordering_Policy
-            TargetStock): whole cases that fit under targetDays x avgDailySales minus onHandQty, rounded down.
-            If that is 0 but the item is below its reorder point, 1 case is allowed (minimumOneCase).
-            Null (no limit) when there is no policy, no recent sales, unknown on-hand or unknown case size.
+            Advisory number of whole cases. Compute units as avgDailySales multiplied by the sum of
+            targetDays and leadTimeDays, minus onHandQty. Clamp to zero, divide by units per case,
+            and round down. TS and LT come from CSO.ABC_Classification. Null when an input is
+            unavailable or average daily sales are zero. Users may exceed the suggestion.
+          required: [maxCases, targetDays, leadTimeDays]
           properties:
             maxCases: { type: integer, minimum: 0 }
-            targetDays: { type: number }
-            reorderPointDays: { type: number, nullable: true }
-            minimumOneCase: { type: boolean }
+            targetDays: { type: number, minimum: 0 }
+            leadTimeDays: { type: number, minimum: 0 }

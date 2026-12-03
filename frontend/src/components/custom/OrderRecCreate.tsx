@@ -28,8 +28,7 @@ interface ScannedItem {
   avgDailySales?: number | null
   noRecentSales?: boolean
   metricsAvailable?: boolean
-  // Most cases a store may order (target days of stock). Absent or null: no limit for this item.
-  orderLimit?: { maxCases: number; targetDays: number; reorderPointDays: number | null; minimumOneCase: boolean } | null
+  suggestedLimit?: { maxCases: number; targetDays: number; leadTimeDays: number } | null
   quantity: number
 }
 
@@ -37,29 +36,18 @@ interface Draft { items: ScannedItem[] }
 type ScanLookup = Omit<ScannedItem, 'quantity'> & { metricsPending?: boolean }
 
 const MAX_CASES = 99999
-// Head office (who can assign vendors) may order past a limit; the server enforces the same rule.
-const limitFor = (item: Pick<ScannedItem, 'orderLimit'>, headOffice: boolean) =>
-  headOffice || !item.orderLimit ? MAX_CASES : item.orderLimit.maxCases
 const cases = (count: number) => `${count} ${count === 1 ? 'case' : 'cases'}`
 
-function LimitNote({ item, headOffice }: { item: ScannedItem; headOffice: boolean }) {
-  const limit = item.orderLimit
-  if (!limit) return null
-  const target = `${limit.targetDays}-day target stock`
-  if (headOffice && item.quantity > limit.maxCases) {
-    return <p className="mt-2 text-sm text-amber-700">Over the limit of {cases(limit.maxCases)} ({target}). Allowed because you are head office; the override is recorded.</p>
+function SuggestedLimitNote({ item, loading }: { item: ScannedItem; loading: boolean }) {
+  const suggestedCases = item.suggestedLimit?.maxCases
+  let message = loading ? 'Loading suggested limit…' : 'Limit unavailable'
+  const above = suggestedCases != null && item.quantity > suggestedCases
+  if (suggestedCases != null) {
+    message = above
+      ? `Above the suggested limit of ${cases(suggestedCases)}.`
+      : `Suggested limit: ${cases(suggestedCases)}.`
   }
-  if (limit.maxCases === 0) {
-    return <p className="mt-2 text-sm text-amber-700">Already at its {target}: no cases can be ordered. Remove this item.</p>
-  }
-  return (
-    <p className="mt-2 text-xs text-muted-foreground">
-      {limit.minimumOneCase
-        ? `Maximum ${cases(1)}: below its reorder point, but one case is more than the ${target}.`
-        : `Maximum ${cases(limit.maxCases)}: reaches the ${target}.`}
-      {headOffice ? ' Head office can order more.' : ''}
-    </p>
-  )
+  return <p role="status" className={`mt-2 text-sm ${above ? 'font-medium text-amber-700' : 'text-muted-foreground'}`}>{message}</p>
 }
 
 const money = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD', minimumFractionDigits: 2, maximumFractionDigits: 4 })
@@ -77,10 +65,10 @@ function ItemFigures({ item, loading }: { item: ScannedItem; loading: boolean })
   let basis: string | null = null
   if (item.daysOnHand != null) {
     days = `${count.format(item.daysOnHand)} ${item.daysOnHand === 1 ? 'day' : 'days'}`
-    if (item.avgDailySales != null) basis = `Based on ${count.format(item.avgDailySales)} units sold per day over the last 30 days.`
+    if (item.avgDailySales != null) basis = `Based on ${count.format(item.avgDailySales)} units sold per day.`
   } else if (item.noRecentSales) {
     days = 'No recent sales'
-    basis = 'Nothing sold in the last 30 days.'
+    basis = 'Nothing sold in the reporting period.'
   } else if (item.onHandQty == null) {
     basis = 'On-hand quantity is unavailable.'
   } else if (unavailable) {
@@ -123,7 +111,6 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
   navigate: ReturnType<typeof useNavigate>
 }) {
   const { user } = useAuth()
-  const headOffice = user?.access?.orderRec?.workflow === true
   const storageKey = `order-rec-scan:${user?.id || user?.email}:${site}`
   const [draft, setDraft] = useState<Draft>(() => {
     try {
@@ -186,17 +173,13 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
     // Serialize reporting queries without holding up the next item-book scan.
     metricsQueue.current = metricsQueue.current.then(async () => {
       if (request.signal.aborted) return
-      let details: Partial<Omit<ScannedItem, 'quantity'>> = { metricsAvailable: false }
+      let details: Partial<Omit<ScannedItem, 'quantity'>> = { metricsAvailable: false, suggestedLimit: null }
       try {
         const result = await orderRecService.lookupScanItem<ScanLookup>(site, code, 'background', request.signal)
-        if (result.id === id && result.metricsAvailable === true) details = result
+        if (result.id === id && result.metricsAvailable === true) details = { ...result, suggestedLimit: result.suggestedLimit ?? null }
       } catch { /* Reporting failure leaves the item and any known figures usable. */ }
       if (!mounted.current || request.signal.aborted) return
-      setDraft(current => ({ ...current, items: current.items.map(row => {
-        if (row.id !== id) return row
-        const updated = { ...row, ...details }
-        return { ...updated, quantity: Math.min(row.quantity, limitFor(updated, headOffice)) }
-      }) }))
+      setDraft(current => ({ ...current, items: current.items.map(row => row.id === id ? { ...row, ...details, quantity: row.quantity } : row) }))
       finishMetrics(id)
     })
   }
@@ -231,24 +214,24 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
           setError('This order already has 500 items. Save it before starting another order.')
           return
         }
-        const cap = limitFor(metricsPending && existing ? existing : item, headOffice)
-        const wanted = existing ? existing.quantity + 1 : 1
         setDraft(current => {
           const existing = current.items.find(row => row.id === item.id)
-          const updated = { ...(metricsPending ? existing : undefined), ...item }
+          const updated = {
+            ...(metricsPending ? existing : undefined),
+            ...item,
+            suggestedLimit: metricsPending ? item.suggestedLimit ?? existing?.suggestedLimit : item.suggestedLimit,
+          }
           return {
             ...current,
             items: [
-              { ...updated, quantity: Math.min(existing ? existing.quantity + 1 : 1, limitFor(updated, headOffice)) },
+              { ...updated, quantity: Math.min(existing ? existing.quantity + 1 : 1, MAX_CASES) },
               ...current.items.filter(row => row.id !== item.id),
             ],
           }
         })
         if (metricsPending) loadMetrics(item.id, code)
         setLastScannedId(item.id)
-        setNotice(wanted > cap
-          ? `${item.itemName} scanned. Limit reached: at most ${cases(cap)} can be ordered.`
-          : `${item.itemName} scanned.`)
+        setNotice(`${item.itemName} scanned.`)
       } catch (err) {
         if (mounted.current) setError(`${code}: ${err instanceof Error ? err.message : 'Lookup failed. Please scan again.'}`)
       } finally {
@@ -261,13 +244,12 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
     if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > MAX_CASES) return
     setDraft(current => ({
       ...current,
-      // Stores cannot go past an item's limit; the server checks again when the order is saved.
-      items: current.items.map(item => item.id === id ? { ...item, quantity: Math.min(quantity, limitFor(item, headOffice)) } : item),
+      items: current.items.map(item => item.id === id ? { ...item, quantity } : item),
     }))
   }
 
   async function save() {
-    if (submitting.current || pending || metricsRequests.current.size) return
+    if (submitting.current || pending) return
     if (!site || !items.length || items.some(item => item.quantity < 1)) {
       setError('Choose a store, and give every item a quantity of at least 1. Remove any unwanted rows.')
       return
@@ -373,31 +355,30 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
                   <Button variant="ghost" className="h-12 w-12 rounded-r-none" aria-label={`Decrease ${item.itemName}`} disabled={saving || item.quantity === 0}
                     onClick={() => changeQuantity(item.id, item.quantity - 1)}><Minus /></Button>
                   <input id={`quantity-${item.id}`} type="text" role="spinbutton" data-scan-quantity
-                    aria-valuemin={0} aria-valuemax={limitFor(item, headOffice)} aria-valuenow={item.quantity} inputMode="numeric" pattern="[0-9]*"
+                    aria-valuemin={0} aria-valuemax={MAX_CASES} aria-valuenow={item.quantity} inputMode="numeric" pattern="[0-9]*"
                     value={item.quantity} disabled={saving} onChange={event => { if (event.target.value !== '') changeQuantity(item.id, Number(event.target.value)) }}
                     onKeyDown={event => {
                       if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
                         event.preventDefault()
-                        changeQuantity(item.id, Math.max(0, Math.min(99999, item.quantity + (event.key === 'ArrowUp' ? 1 : -1))))
+                        changeQuantity(item.id, Math.max(0, Math.min(MAX_CASES, item.quantity + (event.key === 'ArrowUp' ? 1 : -1))))
                       }
                     }}
                     className="h-12 w-16 border-x bg-transparent text-center text-lg font-bold" />
-                  <Button variant="ghost" className="h-12 w-12 rounded-l-none" aria-label={`Increase ${item.itemName}`} disabled={saving || item.quantity >= limitFor(item, headOffice)}
+                  <Button variant="ghost" className="h-12 w-12 rounded-l-none" aria-label={`Increase ${item.itemName}`} disabled={saving || item.quantity >= MAX_CASES}
                     onClick={() => changeQuantity(item.id, item.quantity + 1)}><Plus /></Button>
                 </div>
               </div>
-              <LimitNote item={item} headOffice={headOffice} />
-              {item.quantity === 0 && item.orderLimit?.maxCases !== 0 && <p className="mt-2 text-sm text-destructive">Increase the quantity or remove this item before saving.</p>}
+              <SuggestedLimitNote item={item} loading={loadingMetrics.has(item.id)} />
+              {item.quantity === 0 && <p className="mt-2 text-sm text-destructive">Increase the quantity or remove this item before saving.</p>}
             </li>
           ))}
         </ul>
       )}
 
       <div className="space-y-2 rounded-xl border bg-background p-3">
-        <Button className="h-12 w-full text-base" disabled={saving || pending > 0 || loadingMetrics.size > 0 || !items.length || items.some(item => item.quantity < 1)} onClick={save}>
+        <Button className="h-12 w-full text-base" disabled={saving || pending > 0 || !items.length || items.some(item => item.quantity < 1)} onClick={save}>
           <Check />{saving ? 'Creating order rec…' : 'Create order rec'}
         </Button>
-        {loadingMetrics.size > 0 && <p className="text-center text-xs text-muted-foreground" role="status">Checking item figures and order limits before saving.</p>}
         <p className="text-center text-xs text-muted-foreground">Save to the existing order rec review workflow. This does not place an order.</p>
       </div>
     </main>

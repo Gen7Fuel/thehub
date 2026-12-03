@@ -61,12 +61,15 @@ async function lookupScanItem(db, siteId, barcode) {
 }
 
 // ── Scan-screen figures: case quantity, cost and days on hand ────────────────
-// Sales and cost come from the reporting database at scan time (read only). Days on hand uses the same
-// on-hand snapshot the screen already shows, divided by the 30-day average daily unit sales.
-const SALES_LOOKBACK_DAYS = 30;
+// Days on hand uses the item-book snapshot and average daily sales from the Last7 reporting row.
+const numeric = value => {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
 const positive = value => {
-  const number = value == null || value === '' ? NaN : Number(value);
-  return Number.isFinite(number) && number > 0 ? number : null;
+  const number = numeric(value);
+  return number > 0 ? number : null;
 };
 const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places;
 const toDate = value => {
@@ -87,87 +90,43 @@ function effectiveUnitCost(master, today) {
   return positive(master?.cost);
 }
 
-// The most a store may order: enough cases to reach the item's target days of stock (CSO.Ordering_Policy
-// TargetStock) at the 30-day average sales rate, counting what is already on hand. Whole cases, rounded down.
-// If rounding down leaves nothing but the item is below its reorder point, one case is still allowed so a
-// slow seller with a large case can never get stuck. No policy, no sales, no on-hand or no case size: no limit.
-function computeOrderLimit({ onHandQty, caseQuantity, avgDailySales, policy }) {
-  const targetDays = positive(policy?.targetStock);
-  const onHandKnown = onHandQty != null && onHandQty !== '' && Number.isFinite(Number(onHandQty));
-  if (!targetDays || !onHandKnown || !caseQuantity || !(avgDailySales > 0)) return null;
-  const onHand = Math.max(0, Number(onHandQty));
-  const reorderPointDays = positive(policy?.reorderPoint);
-  let maxCases = Math.max(0, Math.floor((targetDays * avgDailySales - onHand) / caseQuantity + 1e-9));
-  let minimumOneCase = false;
-  if (maxCases === 0 && reorderPointDays && onHand / avgDailySales < reorderPointDays) {
-    maxCases = 1;
-    minimumOneCase = true;
-  }
-  return { maxCases: Math.min(maxCases, 99999), targetDays, reorderPointDays, minimumOneCase };
+function computeSuggestedLimit({ onHandQty, caseQuantity, avgDailySales, classification }) {
+  const targetDays = numeric(classification?.targetDays);
+  const leadTimeDays = numeric(classification?.leadTimeDays);
+  const onHand = numeric(onHandQty);
+  if (targetDays == null || targetDays < 0 || leadTimeDays == null || leadTimeDays < 0 ||
+      onHand == null || !positive(caseQuantity) || !positive(avgDailySales)) return null;
+
+  // ADS * (TS - DOS + LT) = ADS * (TS + LT) - on hand, before rounding to cases.
+  const cases = (avgDailySales * (targetDays + leadTimeDays) - onHand) / caseQuantity;
+  if (!Number.isFinite(cases)) return null;
+  // Correct small floating-point rounding errors at whole-case boundaries.
+  const maxCases = Math.max(0, Math.floor(cases + Math.abs(cases) * Number.EPSILON));
+  return { maxCases, targetDays, leadTimeDays };
 }
 
-function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master, sales, policy, today = new Date() }) {
+function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master, sales, classification, today = new Date() }) {
   const packed = positive(packsPerCarton) && positive(cartonsPerCase) ? Number(packsPerCarton) * Number(cartonsPerCase) : null;
   const caseQuantity = packed ?? positive(master?.unitsInCase);
   const unitCost = effectiveUnitCost(master, today);
 
-  let avgDailySales = null;
-  let salesAsOf = null;
-  let noRecentSales = false;
-  if (sales) {
-    const asOf = toDate(sales.asOfDate);
-    salesAsOf = asOf ? asOf.toISOString().slice(0, 10) : null;
-    const ageDays = asOf ? (today.getTime() - asOf.getTime()) / 86400000 : null;
-    // A latest sales row older than the look-back window means nothing sold since.
-    if (ageDays != null && ageDays > SALES_LOOKBACK_DAYS) {
-      avgDailySales = 0;
-    } else if (sales.avgDailySales != null && Number.isFinite(Number(sales.avgDailySales))) {
-      avgDailySales = Math.max(0, Number(sales.avgDailySales));
-    }
-  } else if (sales === null && master) {
-    // The item has no sales history rows at all.
-    avgDailySales = 0;
-  }
-  if (avgDailySales === 0) noRecentSales = true;
-
-  let daysOnHand = null;
-  if (onHandQty != null && Number.isFinite(Number(onHandQty)) && avgDailySales != null) {
-    if (Number(onHandQty) <= 0) daysOnHand = 0;
-    else if (avgDailySales > 0) daysOnHand = round(Number(onHandQty) / avgDailySales, 1);
-  }
+  const soldQty = numeric(sales?.totalSoldQty);
+  const dayDuration = positive(sales?.dayDuration);
+  const avgDailySales = soldQty != null && soldQty >= 0 && dayDuration != null
+    ? numeric(soldQty / dayDuration) : null;
+  const asOf = toDate(sales?.asOfDate);
+  const onHand = numeric(onHandQty);
+  const daysOnHand = onHand != null && avgDailySales > 0 ? round(Math.max(0, onHand) / avgDailySales, 1) : null;
   return {
     caseQuantity,
     unitCost: unitCost == null ? null : round(unitCost, 4),
     caseCost: unitCost != null && caseQuantity ? round(unitCost * caseQuantity, 2) : null,
     daysOnHand,
     avgDailySales: avgDailySales == null ? null : round(avgDailySales, 2),
-    noRecentSales,
-    salesAsOf,
-    orderLimit: computeOrderLimit({ onHandQty, caseQuantity, avgDailySales, policy }),
+    noRecentSales: avgDailySales === 0,
+    salesAsOf: asOf ? asOf.toISOString().slice(0, 10) : null,
+    suggestedLimit: computeSuggestedLimit({ onHandQty, caseQuantity, avgDailySales, classification }),
   };
-}
-
-// Head office (the people who assign vendors) may order past the limit.
-function canOverrideOrderLimit(user, permissionMap) {
-  try { requireOrderRecPermission(user, permissionMap, 'orderRec.workflow'); return true; } catch { return false; }
-}
-
-// Lines whose case quantity is above their limit, worked out again from server data at save time.
-function findOrderLimitViolations(rows, lines, metricsByUpc, today = new Date()) {
-  const byId = new Map(rows.map(row => [row.id, row]));
-  const violations = [];
-  for (const line of lines) {
-    const row = byId.get(line.id);
-    if (!row) continue;
-    const { itemBookUpc, ...item } = scanItem(row);
-    const found = metricsByUpc?.[String(itemBookUpc)];
-    if (!found) continue;
-    const { orderLimit } = computeScanMetrics({ ...item, master: found.master, sales: found.sales, policy: found.policy, today });
-    if (orderLimit && line.quantity > orderLimit.maxCases) {
-      violations.push({ id: line.id, itemName: item.itemName, quantity: line.quantity, maxCases: orderLimit.maxCases, targetDays: orderLimit.targetDays });
-    }
-  }
-  return violations;
 }
 
 // Reporting-database trouble must never stop a scan: the figures just show as unavailable.
@@ -177,11 +136,11 @@ async function withScanMetrics(scanned, { stationSk, getMetrics, timeoutMs = 400
   if (!stationSk || typeof getMetrics !== 'function') return { ...item, ...unavailable };
   let timer;
   try {
-    const { master, sales, policy } = await Promise.race([
+    const { master, sales, classification } = await Promise.race([
       getMetrics(String(stationSk), String(itemBookUpc ?? item.upc)),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Scan metrics timed out')), timeoutMs); }),
     ]);
-    return { ...item, ...computeScanMetrics({ ...item, master, sales, policy, today }), metricsAvailable: true };
+    return { ...item, ...computeScanMetrics({ ...item, master, sales, classification, today }), metricsAvailable: true };
   } catch (err) {
     console.error('Order rec scan metrics unavailable:', err.message);
     return { ...item, ...unavailable };
@@ -240,4 +199,4 @@ function ensureVendorAssigned(orderRec, updates) {
   }
 }
 
-module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, computeOrderLimit, canOverrideOrderLimit, findOrderLimitViolations, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned };
+module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, computeSuggestedLimit, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned };
