@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { Barcode, Check, Minus, Package, Plus, Trash2 } from 'lucide-react'
+import { Barcode, Check, LoaderCircle, Minus, Package, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SitePicker } from '@/components/custom/sitePicker'
 import { useAuth } from '@/context/AuthContext'
@@ -34,6 +34,7 @@ interface ScannedItem {
 }
 
 interface Draft { items: ScannedItem[] }
+type ScanLookup = Omit<ScannedItem, 'quantity'> & { metricsPending?: boolean }
 
 const MAX_CASES = 99999
 // Head office (who can assign vendors) may order past a limit; the server enforces the same rule.
@@ -65,7 +66,11 @@ const money = new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD
 const count = new Intl.NumberFormat('en-CA', { maximumFractionDigits: 1 })
 const cents = (value: number) => new Intl.NumberFormat('en-CA', { style: 'currency', currency: 'CAD' }).format(value)
 
-function ItemFigures({ item }: { item: ScannedItem }) {
+function LoadingFigure() {
+  return <span className="inline-flex items-center gap-1.5 text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />Loading…</span>
+}
+
+function ItemFigures({ item, loading }: { item: ScannedItem; loading: boolean }) {
   const caseQuantity = item.caseQuantity ?? (item.packsPerCarton && item.cartonsPerCase ? item.packsPerCarton * item.cartonsPerCase : null)
   const unavailable = item.metricsAvailable === false
   let days = 'Unavailable'
@@ -82,21 +87,21 @@ function ItemFigures({ item }: { item: ScannedItem }) {
     basis = 'Sales data could not be loaded. Scan again to retry.'
   }
   return (
-    <dl className="mt-3 grid grid-cols-1 gap-2 border-t pt-3 text-sm min-[400px]:grid-cols-3" aria-label="Item figures">
+    <dl className="mt-3 grid grid-cols-1 gap-2 border-t pt-3 text-sm min-[400px]:grid-cols-3" aria-label="Item figures" aria-busy={loading}>
       <div>
         <dt className="text-xs text-muted-foreground">Days on hand</dt>
-        <dd className="font-semibold">{days}</dd>
+        <dd className="font-semibold">{loading ? <LoadingFigure /> : days}</dd>
       </div>
       <div>
         <dt className="text-xs text-muted-foreground">Case quantity</dt>
-        <dd className="font-semibold">{caseQuantity ? `${count.format(caseQuantity)} units` : 'Unavailable'}</dd>
+        <dd className="font-semibold">{caseQuantity ? `${count.format(caseQuantity)} units` : loading ? <LoadingFigure /> : 'Unavailable'}</dd>
       </div>
       <div>
         <dt className="text-xs text-muted-foreground">Cost of item</dt>
-        <dd className="font-semibold">{item.unitCost != null ? `${money.format(item.unitCost)} each` : 'Unavailable'}</dd>
-        {item.caseCost != null && <dd className="text-xs text-muted-foreground">{cents(item.caseCost)} per case</dd>}
+        <dd className="font-semibold">{loading ? <LoadingFigure /> : item.unitCost != null ? `${money.format(item.unitCost)} each` : 'Unavailable'}</dd>
+        {!loading && item.caseCost != null && <dd className="text-xs text-muted-foreground">{cents(item.caseCost)} per case</dd>}
       </div>
-      {basis && <p className="text-xs text-muted-foreground min-[400px]:col-span-3">{basis}</p>}
+      {!loading && basis && <p className="text-xs text-muted-foreground min-[400px]:col-span-3">{basis}</p>}
     </dl>
   )
 }
@@ -132,12 +137,15 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
   const [upc, setUpc] = useState('')
   const [focused, setFocused] = useState(false)
   const [pending, setPending] = useState(0)
+  const [loadingMetrics, setLoadingMetrics] = useState<ReadonlySet<number>>(() => new Set())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [lastScannedId, setLastScannedId] = useState<number | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const queue = useRef(Promise.resolve())
+  const metricsQueue = useRef(Promise.resolve())
+  const metricsRequests = useRef(new Map<number, AbortController>())
   const submitting = useRef(false)
   const mounted = useRef(true)
   const latestDraft = useRef(draft)
@@ -147,7 +155,12 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
 
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    const requests = metricsRequests.current
+    return () => {
+      mounted.current = false
+      for (const request of requests.values()) request.abort()
+      requests.clear()
+    }
   }, [])
 
   useEffect(() => {
@@ -155,6 +168,47 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
   }, [draft, storageKey])
 
   useHandheldScanner({ enabled: !!site && !saving, upcInput: input, onScan: code => scan(code) })
+
+  function finishMetrics(id: number) {
+    metricsRequests.current.delete(id)
+    setLoadingMetrics(current => {
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
+  }
+
+  function loadMetrics(id: number, code: string) {
+    if (metricsRequests.current.has(id)) return
+    const request = new AbortController()
+    metricsRequests.current.set(id, request)
+    setLoadingMetrics(current => new Set(current).add(id))
+    // Serialize reporting queries without holding up the next item-book scan.
+    metricsQueue.current = metricsQueue.current.then(async () => {
+      if (request.signal.aborted) return
+      let details: Partial<Omit<ScannedItem, 'quantity'>> = { metricsAvailable: false }
+      try {
+        const result = await orderRecService.lookupScanItem<ScanLookup>(site, code, 'background', request.signal)
+        if (result.id === id && result.metricsAvailable === true) details = result
+      } catch { /* Reporting failure leaves the item and any known figures usable. */ }
+      if (!mounted.current || request.signal.aborted) return
+      setDraft(current => ({ ...current, items: current.items.map(row => {
+        if (row.id !== id) return row
+        const updated = { ...row, ...details }
+        return { ...updated, quantity: Math.min(row.quantity, limitFor(updated, headOffice)) }
+      }) }))
+      finishMetrics(id)
+    })
+  }
+
+  function removeItem(id: number) {
+    const request = metricsRequests.current.get(id)
+    if (request) {
+      request.abort()
+      finishMetrics(id)
+    }
+    setDraft(current => ({ ...current, items: current.items.filter(row => row.id !== id) }))
+  }
 
   function scan(barcode = upc) {
     const code = barcode.trim()
@@ -170,25 +224,27 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
     // Keep the textbox available while slow lookups are queued in scan order.
     queue.current = queue.current.then(async () => {
       try {
-        const item = await orderRecService.lookupScanItem<Omit<ScannedItem, 'quantity'>>(site, code)
+        const { metricsPending, ...item } = await orderRecService.lookupScanItem<ScanLookup>(site, code, 'deferred')
         if (!mounted.current) return
         const existing = latestDraft.current.items.find(row => row.id === item.id)
         if (!existing && latestDraft.current.items.length >= 500) {
           setError('This order already has 500 items. Save it before starting another order.')
           return
         }
-        const cap = limitFor(item, headOffice)
+        const cap = limitFor(metricsPending && existing ? existing : item, headOffice)
         const wanted = existing ? existing.quantity + 1 : 1
         setDraft(current => {
           const existing = current.items.find(row => row.id === item.id)
+          const updated = { ...(metricsPending ? existing : undefined), ...item }
           return {
             ...current,
             items: [
-              { ...item, quantity: Math.min(existing ? existing.quantity + 1 : 1, cap, MAX_CASES) },
+              { ...updated, quantity: Math.min(existing ? existing.quantity + 1 : 1, limitFor(updated, headOffice)) },
               ...current.items.filter(row => row.id !== item.id),
             ],
           }
         })
+        if (metricsPending) loadMetrics(item.id, code)
         setLastScannedId(item.id)
         setNotice(wanted > cap
           ? `${item.itemName} scanned. Limit reached: at most ${cases(cap)} can be ordered.`
@@ -211,7 +267,7 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
   }
 
   async function save() {
-    if (submitting.current || pending) return
+    if (submitting.current || pending || metricsRequests.current.size) return
     if (!site || !items.length || items.some(item => item.quantity < 1)) {
       setError('Choose a store, and give every item a quantity of at least 1. Remove any unwanted rows.')
       return
@@ -302,14 +358,14 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
                   {!item.active && <p className="mt-1 text-xs text-amber-700">Inactive item</p>}
                 </div>
                 <Button variant="ghost" className="h-11 w-11 text-destructive" aria-label={`Remove ${item.itemName}`} disabled={saving}
-                  onClick={() => setDraft(current => ({ ...current, items: current.items.filter(row => row.id !== item.id) }))}><Trash2 /></Button>
+                  onClick={() => removeItem(item.id)}><Trash2 /></Button>
               </div>
               <div className="my-3 rounded-lg bg-muted/50 p-3 text-sm">
                 <p>On hand: <strong>{item.onHandQty ?? 'Unavailable'}</strong> units</p>
                 <p className="mt-1 text-xs text-muted-foreground">{item.lastInventoryDate
                   ? `Inventory as of ${new Date(item.lastInventoryDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}`
                   : 'Inventory date unavailable'}</p>
-                <ItemFigures item={item} />
+                <ItemFigures item={item} loading={loadingMetrics.has(item.id)} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor={`quantity-${item.id}`} className="text-sm font-semibold">Cases to order</label>
@@ -338,9 +394,10 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
       )}
 
       <div className="space-y-2 rounded-xl border bg-background p-3">
-        <Button className="h-12 w-full text-base" disabled={saving || pending > 0 || !items.length || items.some(item => item.quantity < 1)} onClick={save}>
+        <Button className="h-12 w-full text-base" disabled={saving || pending > 0 || loadingMetrics.size > 0 || !items.length || items.some(item => item.quantity < 1)} onClick={save}>
           <Check />{saving ? 'Creating order rec…' : 'Create order rec'}
         </Button>
+        {loadingMetrics.size > 0 && <p className="text-center text-xs text-muted-foreground" role="status">Checking item figures and order limits before saving.</p>}
         <p className="text-center text-xs text-muted-foreground">Save to the existing order rec review workflow. This does not place an order.</p>
       </div>
     </main>

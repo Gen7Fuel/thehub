@@ -963,8 +963,34 @@ async function getScanItemMetricsBatch(stationSk, upcs) {
 }
 
 async function getScanItemMetrics(stationSk, upc) {
-  const all = await getScanItemMetricsBatch(stationSk, [upc]);
-  return all[String(upc)];
+  const itemUpc = String(upc);
+  if (!stationSk || !itemUpc) throw new Error('Station and UPC are required.');
+  const pool = await getPool();
+  const request = pool.request();
+  request.input('stationSk', sql.VarChar, String(stationSk));
+  request.input('upc', sql.VarChar, itemUpc);
+
+  // Scans need only the first ranked sales and policy rows for a single UPC.
+  const result = await request.query(`
+    SELECT [UPC] AS upc, [Cost] AS cost, [Negotiated Cost] AS negotiatedCost,
+      [Apply Negotiated Cost from] AS negotiatedFrom, [Apply Negotiated Cost to] AS negotiatedTo,
+      [Units in Case] AS unitsInCase
+    FROM [CSO].[Master_Item]
+    WHERE [Station_SK] = @stationSk AND [UPC] = @upc;
+
+    SELECT TOP (1) [UPC] AS upc, [Date_SK] AS asOfDate, [_Sales - Avg Daily Sales - Last 30 Days] AS avgDailySales
+    FROM [CSO].[SalesInventory]
+    WHERE [Station_SK] = @stationSk AND [UPC] = @upc AND ISNULL([Is Fuel], 0) = 0
+    ORDER BY [Date_SK] DESC, [_Sales - Avg Daily Sales - Last 30 Days] ASC;
+
+    SELECT TOP (1) [UPC] AS upc, [TargetStock] AS targetStock, [ROP] AS reorderPoint
+    FROM [CSO].[Ordering_Policy]
+    WHERE CAST([Station_SK] AS bigint) = TRY_CAST(@stationSk AS bigint) AND [UPC] = @upc
+    ORDER BY [TargetStock] ASC;
+  `);
+  const [masterRows = [], salesRows = [], policyRows = []] = result.recordsets || [];
+  const findItem = rows => rows.findLast(row => String(row.upc).trim() === itemUpc) ?? null;
+  return { master: findItem(masterRows), sales: findItem(salesRows), policy: findItem(policyRows) };
 }
 
 /**
