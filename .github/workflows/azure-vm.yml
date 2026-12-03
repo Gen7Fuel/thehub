@@ -164,6 +164,14 @@ jobs:
           set -euo pipefail
           [[ "$AZURE_VM_ID" =~ ^/subscriptions/[0-9a-fA-F-]+/resourceGroups/[^/]+/providers/Microsoft\.Compute/virtualMachines/[^/]+$ ]]
           [[ "$PAYLOAD" =~ ^[A-Za-z0-9+/]+=*$ ]]
+          # A deploy-only rerun reuses the manifest from the original release job.
+          expected=$(printf '%s' "$PAYLOAD" | base64 --decode | jq -er \
+            --arg commit "$GITHUB_SHA" --arg generation "$GITHUB_RUN_NUMBER" '
+              select(.app == "hub" and .commit == $commit and (.generation | tostring) == $generation)
+              | .attempt as $attempt
+              | select(($attempt | type) == "number" and ($attempt | tostring | test("^[1-9][0-9]*$")))
+              | "GEN7_DEPLOY_OK hub \(.generation) \($attempt)"
+            ')
           work=$(mktemp -d)
           printf "#!/bin/sh\nexec /usr/local/libexec/gen7-deploy-compose '%s'\n" "$PAYLOAD" > "$work/deploy.sh"
 
@@ -177,7 +185,6 @@ jobs:
             echo 'Azure Run Command failed. Verify the VM deployment state before rerunning.' >&2
             exit 1
           fi
-          expected="GEN7_DEPLOY_OK hub $GITHUB_RUN_NUMBER $GITHUB_RUN_ATTEMPT"
           if ! jq -e --arg expected "$expected" '
             any(.value[]?;
               if .code == "ComponentStatus/StdOut/succeeded" then
