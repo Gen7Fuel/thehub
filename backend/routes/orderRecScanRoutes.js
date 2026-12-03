@@ -2,6 +2,7 @@ const express = require('express');
 const { requireStoreAccess, lookupScanItem, withScanMetrics, validateBarcode, validateScanLines, buildScanCategories,
   canOverrideOrderLimit, findOrderLimitViolations } = require('../services/orderRecScanner');
 
+const BACKGROUND_METRICS_TIMEOUT_MS = 25000;
 const LIMIT_CHECK_TIMEOUT_MS = 8000;
 
 // Dependencies are passed in so endpoint behavior can be verified without live databases.
@@ -10,13 +11,21 @@ function createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrd
 
   router.get('/item', async (req, res) => {
     try {
-      const { site, upc } = req.query;
+      const { site, upc, metrics } = req.query;
       requireStoreAccess(req.user, site, getPermissionMap());
       validateBarcode(upc);
       const location = await Location.findOne({ site }).lean();
       if (!location) return res.status(404).json({ message: 'Store not found.' });
       const item = await lookupScanItem(getPg(), location._id, upc);
-      return res.json(await withScanMetrics(item, { stationSk: location.csoCode, getMetrics: getScanItemMetrics }));
+      if (metrics === 'deferred') {
+        const { itemBookUpc, ...visibleItem } = item;
+        return res.json({ ...visibleItem, metricsPending: true });
+      }
+      return res.json(await withScanMetrics(item, {
+        stationSk: location.csoCode,
+        getMetrics: getScanItemMetrics,
+        timeoutMs: metrics === 'background' ? BACKGROUND_METRICS_TIMEOUT_MS : undefined,
+      }));
     } catch (err) {
       if (!err.status) console.error('Order rec barcode lookup failed:', err);
       return res.status(err.status || 500).json({ message: err.status ? err.message : 'Unable to look up this item. Please try again.' });

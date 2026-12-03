@@ -240,6 +240,47 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     expect(getScanItemMetrics).toHaveBeenCalledWith('30900', '12345678905')
     expect(await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()).not.toHaveProperty('itemBookUpc')
   })
+  it('returns the item without touching reporting when metrics are deferred', async () => {
+    const response = await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905&metrics=deferred`)
+    expect(response.status).toBe(200)
+    const item = await response.json()
+    expect(item).toMatchObject({ id: 7, itemName: 'Coffee', onHandQty: 12.5, metricsPending: true })
+    expect(item).not.toHaveProperty('itemBookUpc')
+    expect(item).not.toHaveProperty('metricsAvailable')
+    expect(item).not.toHaveProperty('unitCost')
+    expect(getScanItemMetrics).not.toHaveBeenCalled()
+  })
+  it.each([
+    { elapsed: 10000, available: true },
+    { elapsed: 25000, available: false },
+  ])('handles a background lookup after $elapsed ms (available: $available)', async ({ elapsed, available }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const originalLookup = getScanItemMetrics.getMockImplementation()
+      let completeLookup
+      const pendingLookup = new Promise(resolve => { completeLookup = resolve })
+      let startLookup
+      const lookupStarted = new Promise(resolve => { startLookup = resolve })
+      getScanItemMetrics.mockImplementation(async (...args) => {
+        startLookup()
+        await pendingLookup
+        return originalLookup(...args)
+      })
+      const response = fetch(`${baseUrl}/item?site=Rankin&upc=012345678905&metrics=background`)
+      await lookupStarted
+      await vi.advanceTimersByTimeAsync(elapsed)
+      completeLookup()
+      const item = await (await response).json()
+      expect(item).toMatchObject({ id: 7, metricsAvailable: available, caseQuantity: 24, unitCost: available ? 2 : null, daysOnHand: available ? 5 : null })
+      expect(item).not.toHaveProperty('metricsPending')
+      expect(item).not.toHaveProperty('itemBookUpc')
+      expect(getScanItemMetrics).toHaveBeenCalledExactlyOnceWith('30900', '12345678905')
+    } finally {
+      quiet.mockRestore()
+      vi.useRealTimers()
+    }
+  })
   it('tells the screen the most cases that may be ordered', async () => {
     const body = await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()
     expect(body.orderLimit).toEqual({ maxCases: 2, targetDays: 28, reorderPointDays: 14, minimumOneCase: false })
@@ -280,10 +321,10 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     expect(await response.json()).toMatchObject({ id: 7, itemName: 'Coffee', onHandQty: 12.5, metricsAvailable: false, daysOnHand: null, unitCost: null, caseQuantity: 24 })
     quiet.mockRestore()
   })
-  it('does not ask the reporting database for another store or an unknown barcode', async () => {
+  it.each(['', '&metrics=deferred', '&metrics=background'])('does not ask the reporting database for another store or an unknown barcode (%s)', async (mode) => {
     rows = []
-    expect((await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).status).toBe(404)
-    expect((await fetch(`${baseUrl}/item?site=Other%20store&upc=012345678905`)).status).toBe(403)
+    expect((await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905${mode}`)).status).toBe(404)
+    expect((await fetch(`${baseUrl}/item?site=Other%20store&upc=012345678905${mode}`)).status).toBe(403)
     expect(getScanItemMetrics).not.toHaveBeenCalled()
   })
   it('returns 404 for an unknown barcode and 409 for an ambiguous barcode', async () => {

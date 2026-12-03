@@ -27,6 +27,13 @@ paths:
           in: query
           required: true
           schema: { type: string, pattern: '^[0-9]{6,14}$', example: '012345678905' }
+        - name: metrics
+          in: query
+          schema: { type: string, enum: [deferred, background] }
+          description: >-
+            Use deferred to retrieve the item without querying reporting data. Follow up with
+            background using the same store and barcode to allow up to 25 seconds for metrics.
+            Omit the parameter to use the original 4-second metrics deadline.
       responses:
         '200':
           description: Matching item in this store
@@ -157,10 +164,13 @@ components:
         lastInventoryDate: { type: string, nullable: true }
         imageUrl: { type: string, nullable: true }
         active: { type: boolean }
+        metricsPending:
+          type: boolean
+          description: True when the request used metrics=deferred and the response omits reporting metrics.
         metricsAvailable:
           type: boolean
           description: >-
-            False when the reporting database could not be read within 4 seconds. The item is still
+            False when the reporting database could not be read within the request's metrics deadline. The item is still
             returned and the figures below are null (case quantity falls back to the item book packing).
         caseQuantity:
           type: number

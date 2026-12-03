@@ -1,5 +1,6 @@
 import type { ActionType, RequestOptions } from '@/api/core/types'
 import { orderRecApi } from './order-rec.api'
+import type { ScanMetricsMode } from './order-rec.api'
 import { locationsApi } from '@/api/locations/locations.api'
 
 const ctx = (source: string, action: ActionType, message: string, permission = 'orderRec'): RequestOptions => ({
@@ -30,7 +31,10 @@ export const orderRecService = {
   updateStatus<T>(order: any, input: Record<string, unknown>) { return orderRecApi.updateStatus<T>(order._id || order, input, ctx('order-rec.workflow', 'update', `Order Rec ${label(order)} status changed to ${input.status}`, 'orderRec.workflow')) },
   addComment<T>(order: any, input: { text: string; photos?: string[] }, source = 'order-rec.detail') { return orderRecApi.addComment<T>(order._id || order, input, ctx(source, 'update', `Comment added to Order Rec ${label(order)}`, source === 'order-rec.workflow' ? 'orderRec.workflow' : 'orderRec.id')) },
   assignVendor<T>(order: any, vendorId: string, vendorName?: string) { return orderRecApi.assignVendor<T>(order._id, vendorId, ctx('order-rec.workflow', 'update', `Order Rec ${label(order)} assigned to ${vendorName || 'selected vendor'}`, 'orderRec.workflow')) },
-  lookupScanItem<T>(site: string, upc: string) { return orderRecApi.lookupScanItem<T>(site, upc, ctx('order-rec.scanner', 'read', `Barcode looked up for store-created Order Rec at ${site}`)) },
+  lookupScanItem<T>(site: string, upc: string, metrics?: ScanMetricsMode, signal?: AbortSignal) {
+    const message = metrics === 'background' ? `Scan to Order item figures requested at ${site}` : `Barcode looked up for store-created Order Rec at ${site}`
+    return orderRecApi.lookupScanItem<T>(site, upc, { ...ctx('order-rec.scanner', 'read', message), signal }, metrics)
+  },
   createScan<T extends { site?: string }, R = unknown>(input: T) { return orderRecApi.createScan<T, R>(input, ctx('order-rec.scanner', 'create', `Store-created Order Rec submitted for ${input.site || 'unknown site'}`, 'orderRec.scanToOrder')) },
   coremarkPriceBook<T>(upcs: string[]) { return orderRecApi.coremarkPriceBook<T>(upcs, ctx('order-rec.detail', 'read', `CoreMark price book loaded for ${upcs.length} Order Rec items`)) },
   sendEmail<T, R = unknown>(input: T, purpose: string) { return orderRecApi.sendEmail<T, R>(input, ctx('order-rec.detail', 'create', purpose, 'orderRec.id')) },

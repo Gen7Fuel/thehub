@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { OrderRecCreate } from './OrderRecCreate'
 
@@ -12,9 +12,12 @@ vi.mock('@/context/AuthContext', () => ({ useAuth: () => auth }))
 vi.mock('@/context/SiteContext', () => ({ useSite: () => ({ selectedSite: '' }) }))
 vi.mock('@/api/order-rec/order-rec.service', () => ({
   orderRecService: {
-    lookupScanItem: async (site: string, upc: string) => {
-      const response = await fetch(`/api/order-rec/scan/item?site=${encodeURIComponent(site)}&upc=${encodeURIComponent(upc)}`, {
+    lookupScanItem: async (site: string, upc: string, metrics?: string, signal?: AbortSignal) => {
+      const query = new URLSearchParams({ site, upc })
+      if (metrics) query.set('metrics', metrics)
+      const response = await fetch(`/api/order-rec/scan/item?${query}`, {
         headers: { 'X-Required-Permission': 'orderRec.scanToOrder' },
+        signal,
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.message)
@@ -124,6 +127,66 @@ describe('Scan to Order', () => {
       expect(figures().getByText('Cost of item')).toBeInTheDocument()
       expect(figures().getByText('$1.8333 each')).toBeInTheDocument()
       expect(figures().getByText('$44.00 per case')).toBeInTheDocument()
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('shows loaders while reporting continues and applies the cap to the latest quantity', async () => {
+      let resolveDetails!: (value: Response) => void
+      const details = new Promise<Response>(resolve => { resolveDetails = resolve })
+      const base = { ...item, packsPerCarton: null, cartonsPerCase: null }
+      vi.stubGlobal('fetch', vi.fn((url: string) => url.includes('metrics=background')
+        ? details : Promise.resolve(response({ ...base, metricsPending: true }))))
+      render(<OrderRecCreate />)
+      scan()
+      await loaded()
+      expect(figures().getAllByText('Loading…')).toHaveLength(3)
+      expect(figures().queryByText('Unavailable')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeDisabled()
+      scan()
+      await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue('2'))
+      fireEvent.click(screen.getByLabelText('Increase Coffee'))
+      expect(screen.getByRole('spinbutton')).toHaveValue('3')
+      expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('metrics=background'))).toHaveLength(1)
+      await act(async () => { resolveDetails(response({ ...base, metricsAvailable: true, caseQuantity: 12,
+        unitCost: 4.5, daysOnHand: 8, orderLimit: { maxCases: 2, targetDays: 28, reorderPointDays: 14, minimumOneCase: false } })) })
+      expect(figures().getByText('8 days')).toBeInTheDocument()
+      expect(figures().getByText('12 units')).toBeInTheDocument()
+      expect(figures().getByText('$4.50 each')).toBeInTheDocument()
+      expect(screen.getByRole('spinbutton')).toHaveValue('2')
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
+    })
+
+    it('keeps the item book case quantity and falls back after a failed reporting request', async () => {
+      let rejectDetails!: (error: Error) => void
+      const details = new Promise<Response>((_, reject) => { rejectDetails = reject })
+      vi.stubGlobal('fetch', vi.fn((url: string) => url.includes('metrics=background')
+        ? details : Promise.resolve(response({ ...item, metricsPending: true }))))
+      render(<OrderRecCreate />)
+      scan()
+      await loaded()
+      expect(figures().getAllByText('Loading…')).toHaveLength(2)
+      expect(figures().getByText('24 units')).toBeInTheDocument()
+      await act(async () => { rejectDetails(new Error('Request timed out')) })
+      expect(figures().getAllByText('Unavailable')).toHaveLength(2)
+      expect(figures().getByText('Sales data could not be loaded. Scan again to retry.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
+    })
+
+    it('cancels an in-flight lookup on removal and discards its late response', async () => {
+      let resolveDetails!: (value: Response) => void
+      const details = new Promise<Response>(resolve => { resolveDetails = resolve })
+      const fetcher = vi.fn((url: string, _init?: RequestInit) => url.includes('metrics=background')
+        ? details : Promise.resolve(response({ ...item, metricsPending: true })))
+      vi.stubGlobal('fetch', fetcher)
+      render(<OrderRecCreate />)
+      scan()
+      await loaded()
+      await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+      const signal = fetcher.mock.calls[1][1]?.signal
+      fireEvent.click(screen.getByLabelText('Remove Coffee'))
+      expect(signal?.aborted).toBe(true)
+      await act(async () => { resolveDetails(response({ ...item, metricsAvailable: true, unitCost: 4.5 })) })
+      expect(screen.queryByText('Coffee')).not.toBeInTheDocument()
     })
     it('says so when nothing sold recently, instead of showing a number', async () => {
       withFigures({ metricsAvailable: true, caseQuantity: 24, unitCost: 2, caseCost: 48, daysOnHand: null, avgDailySales: 0, noRecentSales: true })
