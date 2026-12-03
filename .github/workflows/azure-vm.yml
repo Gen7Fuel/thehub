@@ -164,8 +164,66 @@ jobs:
           set -euo pipefail
           [[ "$AZURE_VM_ID" =~ ^/subscriptions/[0-9a-fA-F-]+/resourceGroups/[^/]+/providers/Microsoft\.Compute/virtualMachines/[^/]+$ ]]
           [[ "$PAYLOAD" =~ ^[A-Za-z0-9+/]+=*$ ]]
+          # A deploy-only rerun reuses the manifest from the original release job.
+          expected=$(printf '%s' "$PAYLOAD" | base64 --decode | jq -er \
+            --arg commit "$GITHUB_SHA" --arg generation "$GITHUB_RUN_NUMBER" '
+              select(.app == "hub" and .commit == $commit and (.generation | tostring) == $generation)
+              | .attempt as $attempt
+              | select(($attempt | type) == "number" and ($attempt | tostring | test("^[1-9][0-9]*$")))
+              | "GEN7_DEPLOY_OK hub \(.generation) \($attempt)"
+            ')
           work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
           printf "#!/bin/sh\nexec /usr/local/libexec/gen7-deploy-compose '%s'\n" "$PAYLOAD" > "$work/deploy.sh"
+
+          report_vm_error() {
+            # Match exact dispatcher errors and print only approved messages.
+            # Run Command output can include secrets or workflow commands.
+            local reason
+            reason=$(jq -r '
+              [
+                "A queue inventory change requires a coordinated deployment.",
+                "A database migration requires a coordinated deployment.",
+                "Candidate failed. The previous images and queue state were restored.",
+                "An unfinished release requires operator review.",
+                "Existing Hub queue checkpoint requires review.",
+                "Previous queue helper still exists.",
+                "Queue helper still owns Redis work.",
+                "Queue prepare was not confirmed.",
+                "Queue resume was not confirmed.",
+                "Another deployment is active on the VM.",
+                "Deployment requires explicit host enablement.",
+                "Stage the reviewed VM configuration first.",
+                "Active release was verified against a different VM configuration.",
+                "Release is older than the verified active release.",
+                "Run ID conflicts with the active release.",
+                "Disable startup migrations before an automated backend deployment.",
+                "Invalid managed disk mount configuration.",
+                "docker command timed out. Verify the VM state before retrying."
+              ] as $known
+              | [
+                  .value[]?
+                  | select((.message | type) == "string")
+                  | (.message | gsub("\r"; "")) as $message
+                  | if (.code | strings | startswith("ComponentStatus/StdErr/")) then
+                      $message
+                    elif (.code | strings | startswith("ProvisioningState/")) then
+                      ($message | split("[stderr]\n") | if length == 2 then .[1] else "" end)
+                    else empty end
+                  | split("\n")[] as $line
+                  | if $line | test("^/usr/bin/env: .python3.: No such file or directory$") then
+                      "The VM could not launch the Python dispatcher. Check Python 3 and the script line endings."
+                    else
+                      $known[] | select(. == $line)
+                    end
+                ] | unique[]
+            ' "$work/result.json" 2>/dev/null) || reason=
+            if [[ -n "$reason" ]]; then
+              printf 'VM deployment error (%s):\n%s\n' "$expected" "$reason" >&2
+            else
+              printf 'No recognized VM error was returned for %s. Check the VM Run Command stderr and deployment state.\n' "$expected" >&2
+            fi
+          }
 
           main_head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           if [[ "$main_head" != "$GITHUB_SHA" ]]; then
@@ -173,11 +231,11 @@ jobs:
             exit 1
           fi
           if ! az vm run-command invoke --ids "$AZURE_VM_ID" --command-id RunShellScript \
-            --scripts "@$work/deploy.sh" --only-show-errors -o json > "$work/result.json"; then
-            echo 'Azure Run Command failed. Verify the VM deployment state before rerunning.' >&2
+            --scripts "@$work/deploy.sh" --only-show-errors -o json > "$work/result.json" 2>/dev/null; then
+            echo 'Azure Run Command failed.' >&2
+            report_vm_error
             exit 1
           fi
-          expected="GEN7_DEPLOY_OK hub $GITHUB_RUN_NUMBER $GITHUB_RUN_ATTEMPT"
           if ! jq -e --arg expected "$expected" '
             any(.value[]?;
               if .code == "ComponentStatus/StdOut/succeeded" then
@@ -187,8 +245,8 @@ jobs:
                   | if length == 2 then .[1] | split("[stderr]")[0] else "" end)
               else "" end
               | split("\n") | any(rtrimstr("\r") == $expected))
-          ' "$work/result.json" > /dev/null; then
-            echo 'The VM did not confirm this Hub release. Verify its deployment state before rerunning.' >&2
+          ' "$work/result.json" > /dev/null 2>&1; then
+            report_vm_error
             exit 1
           fi
           printf '%s\n' "$expected"
