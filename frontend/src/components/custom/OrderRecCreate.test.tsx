@@ -121,7 +121,7 @@ describe('Scan to Order', () => {
       await loaded()
       expect(figures().getByText('Days on hand')).toBeInTheDocument()
       expect(figures().getByText('37.6 days')).toBeInTheDocument()
-      expect(figures().getByText('Based on 3.2 units sold per day over the last 30 days.')).toBeInTheDocument()
+      expect(figures().getByText('Based on 3.2 units sold per day.')).toBeInTheDocument()
       expect(figures().getByText('Case quantity')).toBeInTheDocument()
       expect(figures().getByText('24 units')).toBeInTheDocument()
       expect(figures().getByText('Cost of item')).toBeInTheDocument()
@@ -130,7 +130,7 @@ describe('Scan to Order', () => {
       expect(fetch).toHaveBeenCalledTimes(1)
     })
 
-    it('shows loaders while reporting continues and applies the cap to the latest quantity', async () => {
+    it('shows loaders while reporting continues and warns without changing the latest quantity', async () => {
       let resolveDetails!: (value: Response) => void
       const details = new Promise<Response>(resolve => { resolveDetails = resolve })
       const base = { ...item, packsPerCarton: null, cartonsPerCase: null }
@@ -141,18 +141,20 @@ describe('Scan to Order', () => {
       await loaded()
       expect(figures().getAllByText('Loading…')).toHaveLength(3)
       expect(figures().queryByText('Unavailable')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeDisabled()
+      expect(screen.getByText('Loading suggested limit…')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
       scan()
       await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue('2'))
       fireEvent.click(screen.getByLabelText('Increase Coffee'))
       expect(screen.getByRole('spinbutton')).toHaveValue('3')
       expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('metrics=background'))).toHaveLength(1)
       await act(async () => { resolveDetails(response({ ...base, metricsAvailable: true, caseQuantity: 12,
-        unitCost: 4.5, daysOnHand: 8, orderLimit: { maxCases: 2, targetDays: 28, reorderPointDays: 14, minimumOneCase: false } })) })
+        unitCost: 4.5, daysOnHand: 8, suggestedLimit: { maxCases: 2, targetDays: 10, leadTimeDays: 3 } })) })
       expect(figures().getByText('8 days')).toBeInTheDocument()
       expect(figures().getByText('12 units')).toBeInTheDocument()
       expect(figures().getByText('$4.50 each')).toBeInTheDocument()
-      expect(screen.getByRole('spinbutton')).toHaveValue('2')
+      expect(screen.getByRole('spinbutton')).toHaveValue('3')
+      expect(screen.getByText('Above the suggested limit of 2 cases.')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
     })
 
@@ -169,6 +171,7 @@ describe('Scan to Order', () => {
       await act(async () => { rejectDetails(new Error('Request timed out')) })
       expect(figures().getAllByText('Unavailable')).toHaveLength(2)
       expect(figures().getByText('Sales data could not be loaded. Scan again to retry.')).toBeInTheDocument()
+      expect(screen.getByText('Limit unavailable')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
     })
 
@@ -194,7 +197,7 @@ describe('Scan to Order', () => {
       scan()
       await loaded()
       expect(figures().getByText('No recent sales')).toBeInTheDocument()
-      expect(figures().getByText('Nothing sold in the last 30 days.')).toBeInTheDocument()
+      expect(figures().getByText('Nothing sold in the reporting period.')).toBeInTheDocument()
     })
     it('shows unavailable figures, keeps the item usable, and falls back to the item book packing', async () => {
       withFigures({ metricsAvailable: false, caseQuantity: null, unitCost: null, caseCost: null, daysOnHand: null, avgDailySales: null, noRecentSales: false })
@@ -216,81 +219,87 @@ describe('Scan to Order', () => {
     })
   })
 
-  describe('ordering limit', () => {
-    const limited = (maxCases: number, extra: Record<string, unknown> = {}) => vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-      response({ ...item, metricsAvailable: true, orderLimit: { maxCases, targetDays: 28, reorderPointDays: 14, minimumOneCase: false, ...extra } })))
+  describe('suggested ordering limit', () => {
+    const limited = (maxCases: number) => vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      response({ ...item, metricsAvailable: true, suggestedLimit: { maxCases, targetDays: 10, leadTimeDays: 3 } })))
     const box = () => screen.getByRole('spinbutton')
 
-    it('tells the store the most it can order and stops the quantity there', async () => {
+    it('shows the suggestion and updates the warning on buttons, typed input, and keyboard edits', async () => {
       limited(2)
       render(<OrderRecCreate />)
       scan()
       await loaded()
-      expect(screen.getByText('Maximum 2 cases: reaches the 28-day target stock.')).toBeInTheDocument()
+      expect(screen.getByText('Suggested limit: 2 cases.')).toBeInTheDocument()
       fireEvent.click(screen.getByLabelText('Increase Coffee'))
       expect(box()).toHaveValue('2')
-      expect(screen.getByLabelText('Increase Coffee')).toBeDisabled()
+      fireEvent.click(screen.getByLabelText('Increase Coffee'))
+      expect(box()).toHaveValue('3')
+      expect(screen.getByText('Above the suggested limit of 2 cases.')).toBeInTheDocument()
+      fireEvent.click(screen.getByLabelText('Decrease Coffee'))
+      expect(screen.getByText('Suggested limit: 2 cases.')).toBeInTheDocument()
       fireEvent.change(box(), { target: { value: '9' } })
-      expect(box()).toHaveValue('2')
-      expect(box()).toHaveAttribute('aria-valuemax', '2')
+      expect(box()).toHaveValue('9')
+      expect(screen.getByText('Above the suggested limit of 2 cases.')).toBeInTheDocument()
+      fireEvent.change(box(), { target: { value: '2' } })
+      fireEvent.keyDown(box(), { key: 'ArrowUp' })
+      expect(box()).toHaveValue('3')
+      expect(screen.getByText('Above the suggested limit of 2 cases.')).toBeInTheDocument()
+      expect(box()).toHaveAttribute('aria-valuemax', '99999')
     })
-    it('stops repeat scans at the limit and says so', async () => {
-      limited(2)
+    it('keeps incrementing on repeat scans and warns as soon as the suggestion is exceeded', async () => {
+      let resolveDetails!: (value: Response) => void
+      const details = new Promise<Response>(resolve => { resolveDetails = resolve })
+      const initial = { ...item, metricsAvailable: true, suggestedLimit: { maxCases: 2, targetDays: 10, leadTimeDays: 3 } }
+      const fetcher = vi.fn((url: string) => url.includes('metrics=background')
+        ? details
+        : Promise.resolve(response({ ...item, metricsPending: true, suggestedLimit: null })))
+      fetcher.mockResolvedValueOnce(response(initial))
+      vi.stubGlobal('fetch', fetcher)
       render(<OrderRecCreate />)
       scan()
       await loaded()
       scan()
       await waitFor(() => expect(box()).toHaveValue('2'))
       scan()
-      await waitFor(() => expect(screen.getByText('Coffee scanned. Limit reached: at most 2 cases can be ordered.')).toBeInTheDocument())
-      expect(box()).toHaveValue('2')
+      await waitFor(() => expect(screen.getByText('Above the suggested limit of 2 cases.')).toBeInTheDocument())
+      expect(box()).toHaveValue('3')
+      await act(async () => { resolveDetails(response({ ...initial, suggestedLimit: { ...initial.suggestedLimit, maxCases: 4 } })) })
+      expect(screen.getByText('Suggested limit: 4 cases.')).toBeInTheDocument()
+      expect(box()).toHaveValue('3')
     })
-    it('explains an item that is already at its target and cannot be ordered', async () => {
+    it('treats zero as a valid suggestion and allows a whole case to be ordered', async () => {
       limited(0)
       render(<OrderRecCreate />)
       scan()
       await loaded()
-      expect(box()).toHaveValue('0')
-      expect(screen.getByText('Already at its 28-day target stock: no cases can be ordered. Remove this item.')).toBeInTheDocument()
-      expect(screen.queryByText('Increase the quantity or remove this item before saving.')).not.toBeInTheDocument()
-      expect(screen.getByLabelText('Increase Coffee')).toBeDisabled()
-      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeDisabled()
+      expect(box()).toHaveValue('1')
+      expect(screen.getByText('Above the suggested limit of 0 cases.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
+      fireEvent.click(screen.getByLabelText('Decrease Coffee'))
+      expect(screen.getByText('Suggested limit: 0 cases.')).toBeInTheDocument()
     })
-    it('explains the one-case minimum for an item below its reorder point', async () => {
-      limited(1, { minimumOneCase: true })
+    it('shows an unavailable suggestion and ignores a legacy hard cap in a saved draft', async () => {
+      sessionStorage.setItem('order-rec-scan:store-user:Rankin', JSON.stringify({ items: [
+        { ...item, quantity: 2, orderLimit: { maxCases: 2 } },
+      ] }))
       render(<OrderRecCreate />)
-      scan()
       await loaded()
-      expect(screen.getByText('Maximum 1 case: below its reorder point, but one case is more than the 28-day target stock.')).toBeInTheDocument()
+      fireEvent.click(screen.getByLabelText('Increase Coffee'))
+      expect(box()).toHaveValue('3')
+      expect(screen.getByText('Limit unavailable')).toBeInTheDocument()
     })
-    it('does not limit an item without a limit', async () => {
-      render(<OrderRecCreate />)
-      scan()
-      await loaded()
-      fireEvent.change(box(), { target: { value: '50' } })
-      expect(box()).toHaveValue('50')
-      expect(screen.queryByText(/Maximum/)).not.toBeInTheDocument()
-    })
-    it('lets head office go past the limit, with a recorded-override warning', async () => {
-      auth.user.access.orderRec = { value: true, scanToOrder: true, workflow: true } as typeof auth.user.access.orderRec
+    it('submits an above-suggestion quantity for a store user', async () => {
       limited(2)
       render(<OrderRecCreate />)
       scan()
       await loaded()
-      expect(screen.getByText(/Head office can order more/)).toBeInTheDocument()
       fireEvent.change(box(), { target: { value: '5' } })
-      expect(box()).toHaveValue('5')
-      expect(screen.getByText(/Over the limit of 2 cases \(28-day target stock\)\. Allowed because you are head office; the override is recorded\./)).toBeInTheDocument()
-    })
-    it('shows the server message when a save is refused for being over the limit', async () => {
-      limited(2)
-      render(<OrderRecCreate />)
-      scan()
-      await loaded()
-      vi.mocked(fetch).mockResolvedValueOnce(response({ message: 'Over the ordering limit: Coffee (maximum 2 cases, you entered 2).' }, 409))
+      expect(screen.getByText('Above the suggested limit of 2 cases.')).toBeInTheDocument()
+      vi.mocked(fetch).mockResolvedValueOnce(response({ _id: 'new-order' }, 201))
       fireEvent.click(screen.getByRole('button', { name: 'Create order rec' }))
-      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Over the ordering limit: Coffee/))
-      expect(screen.getByText('Coffee')).toBeInTheDocument()
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/order-rec/$id', params: { id: 'new-order' } }))
+      const [, init] = vi.mocked(fetch).mock.calls[1]
+      expect(JSON.parse(init!.body as string)).toEqual({ site: 'Rankin', items: [{ id: 7, quantity: 5 }] })
     })
   })
 

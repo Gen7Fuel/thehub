@@ -8,7 +8,7 @@ const ProductCategory = require('../models/ProductCategory');
 const Location = require('../models/Location');
 const Role = require('../models/Role');
 const User = require('../models/User');
-const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics, getScanItemMetricsBatch } = require('../services/sqlService');
+const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics } = require('../services/sqlService');
 const { isOffPlanogram, loadPlanogramGtinSet } = require('../utils/planogram');
 const { calcSingleVendorLeadTime } = require('../utils/calcSingleVendorLeadTime');
 const { pushNotification } = require('../services/notificationService');
@@ -21,7 +21,7 @@ const { logChange } = require('../middleware/changeLogger');
 
 const requestSource = (req, fallback) => req.headers['x-action-source'] || fallback;
 
-router.use('/scan', createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec, getScanItemMetrics, getScanItemMetricsBatch }));
+router.use('/scan', createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec, getScanItemMetrics }));
 router.use(createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap }));
 
 // Get all
@@ -895,10 +895,7 @@ async function createOrderRec(req, res) {
       action: 'create', resourceType: 'order-rec', resourceId: orderRec._id,
       resourceStore: 'mongodb', success: true, statusCode: 201,
       source: requestSource(req, req.orderRecSource === 'scanner' ? 'order-rec.scanner' : 'order-rec.create'),
-      message: `${req.orderRecSource === 'scanner' ? 'Store-created' : 'Uploaded'} Order Rec created for ${site}` +
-        (req.orderRecLimitOverrides?.length
-          ? `; ordering limit overridden by head office on ${req.orderRecLimitOverrides.length} item(s): ${req.orderRecLimitOverrides.slice(0, 10).map(v => `${v.itemName} ${v.quantity} vs max ${v.maxCases}`).join(', ')}`
-          : ''),
+      message: `${req.orderRecSource === 'scanner' ? 'Store-created' : 'Uploaded'} Order Rec created for ${site}`,
       before: undefined, after: orderRec.toObject(),
     });
 
