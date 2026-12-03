@@ -1,4 +1,5 @@
 const express = require("express");
+const multer = require("multer");
 const router = express.Router();
 const { getLatestCsoVendorsList } = require("../services/sqlService");
 const { csoInvoiceQueue } = require("../queues/csoInvoiceQueue");
@@ -6,7 +7,69 @@ const { invoiceProcessingQueue } = require("../queues/invoiceImageUploadQueue");
 const CsoInvoice = require("../models/CsoInvoice");
 const Location = require("../models/Location");
 const { logChange } = require("../middleware/changeLogger");
+const { hasEffectiveAccess } = require("../middleware/authMiddleware");
+const { getPermissionMap } = require("../utils/permissionStore");
+const { MAX_PHOTO_BYTES, reviewInvoicePhoto, queueInvoicePhoto, getInvoicePhoto, prepareInvoiceImages } = require("../services/invoicePhotoUpload");
 const requestSource = req => req.headers["x-action-source"] || "upload-invoice";
+
+const receivePhoto = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_PHOTO_BYTES, files: 1, fields: 1, fieldSize: 2048 },
+}).single("photo");
+
+function requirePhotoAccess(req, res, next) {
+  const permissions = getPermissionMap();
+  const allowed = ["uploadInvoice", "uploadInvoice.list"].some((permission) => {
+    const id = permissions.get(permission);
+    return id && hasEffectiveAccess(req.user, req.user.role, id);
+  });
+  if (!allowed) return res.status(403).json({ error: "Invoice upload access is required." });
+  next();
+}
+
+function parsePhoto(req, res, next) {
+  receivePhoto(req, res, (error) => {
+    if (error?.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({ error: "Choose a photo smaller than 50 MB." });
+    }
+    if (error || !req.file?.mimetype.startsWith("image/")) {
+      return res.status(400).json({ error: "Choose one invoice image." });
+    }
+    next();
+  });
+}
+
+router.post("/photos/check", requirePhotoAccess, parsePhoto, async (req, res) => {
+  try {
+    return res.json(await reviewInvoicePhoto(req.file, req.user._id));
+  } catch (error) {
+    if (error.status === 422) return res.status(422).json({ error: error.message });
+    console.error("Could not check invoice photo:", error.message);
+    return res.status(503).json({ error: "The photo could not be checked. Please try again." });
+  }
+});
+
+router.post("/photos", requirePhotoAccess, parsePhoto, async (req, res) => {
+  try {
+    const upload = await queueInvoicePhoto(req.file, req.body.checkToken, req.user._id);
+    return res.status(202).json(upload);
+  } catch (error) {
+    if (error.status === 422) return res.status(422).json({ error: error.message });
+    console.error("Could not stage invoice photo:", error.message);
+    return res.status(503).json({ error: "The photo could not be processed. Please try again." });
+  }
+});
+
+router.get("/photos/:uploadId", requirePhotoAccess, async (req, res) => {
+  try {
+    const photo = await getInvoicePhoto(req.params.uploadId, req.user._id);
+    if (!photo) return res.status(404).json({ error: "This photo is no longer available. Add it again." });
+    return res.json(photo);
+  } catch (error) {
+    console.error("Could not check invoice photo upload:", error.message);
+    return res.status(503).json({ error: "The photo upload could not be checked. Please try again." });
+  }
+});
 
 // GET /api/invoice-upload/vendors
 router.get("/vendors", async (req, res) => {
@@ -420,7 +483,7 @@ router.post("/submit", async (req, res) => {
         error: "Station location targeting context is required.",
       });
     }
-    if (!invoiceImages || invoiceImages.length === 0) {
+    if (!Array.isArray(invoiceImages) || invoiceImages.length === 0) {
       return res.status(400).json({
         success: false,
         error: "At least one invoice image is required.",
@@ -445,6 +508,8 @@ router.post("/submit", async (req, res) => {
     const siteMongoId = targetLocation._id;
     const targetCsoCode = targetLocation.csoCode || null;
     const dateStringOnly = invoiceDate.split("T")[0];
+
+    const preparedImages = await prepareInvoiceImages(invoiceImages, userMongoId);
 
     // Persist shell document with empty images array first
     const newInvoice = new CsoInvoice({
@@ -476,7 +541,7 @@ router.post("/submit", async (req, res) => {
       `process-images-${newInvoice._id}-${Date.now()}`,
       {
         invoiceId: newInvoice._id,
-        invoiceImages,
+        ...preparedImages,
         vendorCode,
         docNumber,
         invoiceDate: dateStringOnly,
@@ -496,6 +561,9 @@ router.post("/submit", async (req, res) => {
       invoiceId: newInvoice._id,
     });
   } catch (err) {
+    if (err.status === 409 || err.status === 422) {
+      return res.status(err.status).json({ success: false, error: err.message });
+    }
     console.error("❌ Submission Error:", err);
     return res.status(500).json({
       success: false,
@@ -671,7 +739,7 @@ router.put("/:id", async (req, res) => {
         error: "Station location targeting context is required.",
       });
     }
-    if (!invoiceImages || invoiceImages.length === 0) {
+    if (!Array.isArray(invoiceImages) || invoiceImages.length === 0) {
       return res.status(400).json({
         success: false,
         error: "At least one invoice image is required.",
@@ -707,6 +775,8 @@ router.put("/:id", async (req, res) => {
     const targetCsoCode = targetLocation.csoCode || null;
     const dateStringOnly = invoiceDate.split("T")[0];
 
+    const preparedImages = await prepareInvoiceImages(invoiceImages, userMongoId, existingInvoice.images);
+
     // Update metadata immediately (logs array is explicitly preserved)
     existingInvoice.site = siteMongoId;
     existingInvoice.siteCsoCode = targetCsoCode;
@@ -736,11 +806,10 @@ router.put("/:id", async (req, res) => {
       `process-images-update-${existingInvoice._id}-${Date.now()}`,
       {
         invoiceId: existingInvoice._id,
-        invoiceImages, // Contains mixed data: existing objects/filenames & new base64 strings
+        ...preparedImages,
         vendorCode,
         docNumber,
         invoiceDate: dateStringOnly,
-        existingImages: existingInvoice.images || [], // Pass current DB state to merge existing metadata
       },
       {
         attempts: 2,
@@ -756,6 +825,9 @@ router.put("/:id", async (req, res) => {
       invoiceId: existingInvoice._id,
     });
   } catch (err) {
+    if (err.status === 409 || err.status === 422) {
+      return res.status(err.status).json({ success: false, error: err.message });
+    }
     console.error("❌ Update Route Error:", err);
     return res.status(500).json({
       success: false,

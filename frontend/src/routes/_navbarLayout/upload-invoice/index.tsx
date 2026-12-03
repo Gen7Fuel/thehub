@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,21 +19,9 @@ import {
   EDI_VENDORS_CONFIG,
   type VendorData,
 } from "@/components/custom/invoiceVendorSelect";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Camera,
-  X,
-  ChevronLeft,
-  ChevronRight,
-  Loader2,
-  AlertTriangle,
-} from "lucide-react";
-import { invoiceUploadService } from "@/api/invoice-upload/invoice-upload.service";
+import { Loader2, AlertTriangle } from "lucide-react";
+import { InvoicePhotos } from "@/components/custom/invoicePhotos";
+import { invoiceUploadService, type InvoicePage } from "@/api/invoice-upload/invoice-upload.service";
 
 export const Route = createFileRoute("/_navbarLayout/upload-invoice/")({
   component: RouteComponent,
@@ -44,7 +32,6 @@ function RouteComponent() {
   const navigate = useNavigate();
   const { selectedSite } = useSite();
   const [site, setSite] = useState(selectedSite || user?.location || "");
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // ----------------------------------------------------
   // Form Field States
@@ -63,9 +50,7 @@ function RouteComponent() {
   // ----------------------------------------------------
   // Image Storage & Presentation States
   // ----------------------------------------------------
-  const [invoiceImages, setInvoiceImages] = useState<string[]>([]); // Holds Base64 strings
-  const [currentCapture, setCurrentCapture] = useState<string>("");
-  const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
+  const [invoiceImages, setInvoiceImages] = useState<InvoicePage[]>([]);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   const paymentMethods = [
@@ -108,46 +93,6 @@ function RouteComponent() {
       setVendorName("");
     }
   }, [mop, vendorCode, vendors]);
-
-  // ----------------------------------------------------
-  // 🚀 Camera & Image Helpers (Restored)
-  // ----------------------------------------------------
-  const openNativeCamera = () => {
-    if (fileInputRef.current) {
-      fileInputRef.current.click();
-    }
-  };
-
-  const getImgSrc = (imgStr: string): string => {
-    if (!imgStr) return "";
-    if (imgStr.startsWith("data:") || imgStr.startsWith("http")) return imgStr;
-    // Fallback context if string is just a generic relative token
-    return `/cdn/download/${imgStr}`;
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => setCurrentCapture(reader.result as string);
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const saveImage = () => {
-    if (currentCapture) {
-      setInvoiceImages([...invoiceImages, currentCapture]);
-      setCurrentCapture("");
-    }
-  };
-
-  const handleRemoveImage = (idx: number) => {
-    const updated = invoiceImages.filter((_, i) => i !== idx);
-    setInvoiceImages(updated);
-    if (updated.length === 0) setGalleryIndex(null);
-    else if (galleryIndex !== null && galleryIndex >= updated.length)
-      setGalleryIndex(updated.length - 1);
-  };
 
   const handleVendorChange = (selectedCode: string) => {
     const ediConfig = EDI_VENDORS_CONFIG[selectedCode];
@@ -199,6 +144,7 @@ function RouteComponent() {
     try {
       setIsSubmitting(true);
 
+      const photos = await invoiceUploadService.resolvePhotos(invoiceImages, "create");
       const payload = {
         siteName: site, // 🚀 Explicitly passing station name (e.g. "Station Alpha")
         invoiceDate: invoiceDate
@@ -210,7 +156,7 @@ function RouteComponent() {
         methodOfPayment: mop,
         checkNumber: mop === "check" ? checkNumber : null,
         totalCost: Number(cost),
-        invoiceImages,
+        invoiceImages: photos,
       };
 
       const json = await invoiceUploadService.create<typeof payload, { success: boolean; message: string }>(payload);
@@ -232,16 +178,6 @@ function RouteComponent() {
   return (
     <div className="w-full max-w-7xl px-4 py-4">
       <div className="bg-white border border-slate-200 shadow-sm rounded-xl p-6 space-y-8">
-        {/* Hidden Camera Input */}
-        <input
-          type="file"
-          accept="image/*"
-          capture="environment"
-          ref={fileInputRef}
-          onChange={handleFileChange}
-          className="hidden"
-        />
-
         {/* Form Grid */}
         <div>
           <h2 className="text-base font-bold text-slate-800 mb-4">
@@ -358,80 +294,12 @@ function RouteComponent() {
 
         <hr className="border-slate-100" />
 
-        {/* BOTTOM ROW: Image Capture & Drop Box Component */}
-        <div className="space-y-4">
-          <h2 className="text-base font-bold text-slate-800">
-            Invoice Documentation
-          </h2>
-
-          {currentCapture ? (
-            <div className="relative w-full h-[45vh] max-h-[50vh] border border-dashed border-slate-300 rounded-xl overflow-hidden bg-slate-950 flex items-center justify-center">
-              <img
-                src={currentCapture}
-                alt="Captured preview snapshot"
-                className="max-w-full max-h-full object-contain"
-              />
-              <div className="absolute bottom-4 left-4 right-4 flex gap-3 max-w-md mx-auto">
-                <Button
-                  onClick={saveImage}
-                  className="flex-1 bg-green-600 hover:bg-green-700 text-white shadow-md"
-                >
-                  Keep Photo
-                </Button>
-                <Button
-                  onClick={openNativeCamera}
-                  variant="secondary"
-                  className="flex-1 shadow-md"
-                >
-                  Retake
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <Button
-              onClick={openNativeCamera}
-              variant="outline"
-              className="w-full h-36 border-2 border-dashed border-slate-300 hover:border-indigo-500 hover:bg-slate-50 transition-colors flex flex-col gap-2 rounded-xl"
-            >
-              <Camera className="h-7 w-7 text-slate-400" />
-              <span className="text-sm font-medium text-slate-600">
-                Tap to Scan/Capture Invoice Page
-              </span>
-            </Button>
-          )}
-
-          {/* Captured Array Grid Reel */}
-          {invoiceImages.length > 0 && (
-            <div className="space-y-3 pt-2">
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                Captured Pages ({invoiceImages.length})
-              </h3>
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-4">
-                {invoiceImages.map((img, idx) => (
-                  <div
-                    key={idx}
-                    className="relative aspect-[3/4] group border border-slate-200 rounded-xl p-1 bg-white shadow-sm"
-                  >
-                    <img
-                      src={getImgSrc(img)}
-                      alt={`Page snapshot count entry ${idx + 1}`}
-                      className="w-full h-full object-cover rounded-lg cursor-pointer transition-transform active:scale-95"
-                      onClick={() => setGalleryIndex(idx)}
-                    />
-                    <Button
-                      variant="destructive"
-                      size="icon"
-                      className="absolute -top-2 -right-2 h-6 w-6 rounded-full shadow-md border border-white"
-                      onClick={() => handleRemoveImage(idx)}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <InvoicePhotos
+          mode="create"
+          invoiceImages={invoiceImages}
+          setInvoiceImages={setInvoiceImages}
+          isSubmitting={isSubmitting}
+        />
 
         {/* Form Footer */}
         <div className="flex justify-end pt-4 border-t border-slate-100">
@@ -457,86 +325,6 @@ function RouteComponent() {
           </Button>
         </div>
       </div>
-
-      {/* Interactive Gallery Lightbox Modal */}
-      <Dialog
-        open={galleryIndex !== null}
-        onOpenChange={() => setGalleryIndex(null)}
-      >
-        <DialogContent className="max-w-3xl max-h-[90vh] flex flex-col p-4 bg-slate-900 border-none text-white">
-          <DialogHeader>
-            <DialogTitle className="text-xs text-slate-400 font-normal">
-              Viewing Page {galleryIndex !== null ? galleryIndex + 1 : 0} of{" "}
-              {invoiceImages.length}
-            </DialogTitle>
-          </DialogHeader>
-
-          <div className="flex-1 flex flex-col items-center justify-center min-h-0 space-y-4">
-            <div className="relative w-full flex-1 min-h-0 flex items-center justify-center bg-black/40 rounded-lg overflow-hidden">
-              {galleryIndex !== null && (
-                <img
-                  src={getImgSrc(invoiceImages[galleryIndex])}
-                  alt="Expanded Modal Viewer Detail View"
-                  className="max-w-full max-h-[55vh] object-contain"
-                />
-              )}
-            </div>
-
-            {invoiceImages.length > 1 && (
-              <div className="flex items-center gap-6">
-                <Button
-                  onClick={() =>
-                    setGalleryIndex((prev) =>
-                      prev !== null
-                        ? (prev - 1 + invoiceImages.length) %
-                          invoiceImages.length
-                        : null,
-                    )
-                  }
-                  variant="ghost"
-                  className="text-white hover:bg-white/10"
-                >
-                  <ChevronLeft className="h-4 w-4 mr-1" /> Prev
-                </Button>
-                <span className="text-xs font-mono text-slate-300">
-                  {galleryIndex !== null ? galleryIndex + 1 : 0} /{" "}
-                  {invoiceImages.length}
-                </span>
-                <Button
-                  onClick={() =>
-                    setGalleryIndex((prev) =>
-                      prev !== null ? (prev + 1) % invoiceImages.length : null,
-                    )
-                  }
-                  variant="ghost"
-                  className="text-white hover:bg-white/10"
-                >
-                  Next <ChevronRight className="h-4 w-4 ml-1" />
-                </Button>
-              </div>
-            )}
-
-            <div className="flex gap-3 w-full sm:w-auto">
-              <Button
-                variant="destructive"
-                className="flex-1 sm:flex-none min-w-[125px]"
-                onClick={() =>
-                  galleryIndex !== null && handleRemoveImage(galleryIndex)
-                }
-              >
-                Delete Photo
-              </Button>
-              <Button
-                variant="secondary"
-                className="flex-1 sm:flex-none min-w-[125px] bg-slate-800 text-white hover:bg-slate-700 border-none"
-                onClick={() => setGalleryIndex(null)}
-              >
-                Close View
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
