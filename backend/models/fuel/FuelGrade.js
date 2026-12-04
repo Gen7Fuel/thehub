@@ -7,6 +7,15 @@ const fuelGradeSchema = new mongoose.Schema({
   color: { type: String, required: true, match: /^#[0-9a-f]{6}$/i },
   sortOrder: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
   active: { type: Boolean, required: true, default: true },
+  kardpollGrades: {
+    type: [{ type: String, trim: true, required: true }],
+    default: undefined,
+    validate: {
+      validator: names => Array.isArray(names) &&
+        new Set(names.map(name => name?.toLowerCase())).size === names.length,
+      message: 'Kardpoll grade names must be distinct.',
+    },
+  },
   cstoreFuelTypes: {
     type: [{
       type: String,
@@ -32,6 +41,11 @@ const fuelGradeSchema = new mongoose.Schema({
 fuelGradeSchema.index({ cstoreFuelTypes: 1 }, {
   unique: true,
   partialFilterExpression: { 'cstoreFuelTypes.0': { $exists: true } },
+});
+
+fuelGradeSchema.index({ kardpollGrades: 1 }, {
+  unique: true,
+  partialFilterExpression: { 'kardpollGrades.0': { $exists: true } },
 });
 
 module.exports = mongoose.model('FuelGrade', fuelGradeSchema);

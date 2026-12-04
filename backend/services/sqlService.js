@@ -117,12 +117,12 @@ async function getGradeVolumeFuelData(pool, csoCode, startDate, endDate) {
   return rowsWithDate;
 }
 
-async function getCurrentInventory(site, limit = null) {
+async function getCurrentInventory(csoCode, limit = null) {
   try {
     // await sql.connect(sqlConfig);
     const pool = await getPool();
     const request = pool.request();
-    request.input("site", sql.NVarChar, site);
+    request.input('stationSk', sql.VarChar, csoCode);
 
     let query = `
        SELECT ${limit ? `TOP ${limit}` : ''} CI.[Item_Name]
@@ -140,7 +140,7 @@ async function getCurrentInventory(site, limit = null) {
               WHERE UD.[UPC] = CI.[UPC]
             ) AS image_url
       FROM [CSO].[Current_Inventory] CI
-      WHERE CI.[Station] = @site
+      WHERE CI.[Station_SK] = @stationSk
     `;
 
     const result = await request.query(query);
@@ -152,14 +152,14 @@ async function getCurrentInventory(site, limit = null) {
   }
 }
 
-async function getInventoryCategories(site) {
+async function getInventoryCategories(csoCode) {
   try {
     // await sql.connect(sqlConfig);
     const pool = await getPool();
-    const result = await pool.request().query(`
+    const result = await pool.request().input('stationSk', sql.VarChar, csoCode).query(`
       SELECT DISTINCT [Category Name] as 'Category'
       FROM [CSO].[Current_Inventory]
-      WHERE [Station] = '${site}'
+      WHERE [Station_SK] = @stationSk
         AND [Category Name] IS NOT NULL
       ORDER BY [Category Name]
     `);

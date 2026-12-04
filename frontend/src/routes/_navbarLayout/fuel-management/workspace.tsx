@@ -20,6 +20,7 @@ import {
   Filter,
   History,
   ArrowRight,
+  Split,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -28,6 +29,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -750,9 +752,16 @@ function StationStrip({
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex flex-col min-w-0">
-                      <h2 className="text-xl font-black text-slate-800 leading-none tracking-tight uppercase truncate">
-                        {location?.site ?? location?.stationName}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <h2 className="text-xl font-black text-slate-800 leading-none tracking-tight uppercase truncate">
+                          {location?.site ?? location?.stationName}
+                        </h2>
+                        {isPast && location?.gvmLocationName?.trim() && tankResponse?.hasCardlockSales === false && (
+                          <Badge variant="outline" className="border-amber-300 bg-amber-50 text-[10px] text-amber-900">
+                            Missing Cardlock sales
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide truncate mt-1">
                         {location?.address}
                       </p>
@@ -1050,6 +1059,7 @@ function StationStrip({
                           >
                             {order.currentStatus}
                           </Badge>
+                          {order.splitStation && order.splitOrderPo && <SplitOrderBadge order={order} grades={grades} />}
                         </div>
 
                         <div className="text-[10px] font-black text-orange-600 uppercase flex items-center gap-1">
@@ -1080,7 +1090,7 @@ function StationStrip({
 
                       {/* LINE 1: IDENTIFIERS & STATUS ACTIONS */}
                       <div className="flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="font-black text-slate-900 text-lg tracking-tight">
                             {order.poNumber}
                           </span>
@@ -1099,6 +1109,7 @@ function StationStrip({
                               Update Status
                             </Button>
                           )}
+                          {order.splitStation && order.splitOrderPo && <SplitOrderBadge order={order} grades={grades} />}
                         </div>
 
                         {/* Metadata Breadcrumbs */}
@@ -1634,6 +1645,90 @@ export function RescheduleDialog({
 //   onUpdate: (newStatus: string) => void;
 // }
 
+export function SplitOrderBadge({
+  order,
+  grades,
+  iconOnly = false,
+}: {
+  order: { _id: string; splitStation: string; splitOrderPo: string };
+  grades: readonly FuelGradeOption[];
+  iconOnly?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const details = useQuery({
+    queryKey: ["fuel-order-split", order._id],
+    queryFn: () => fuelOrdersService.getSplitDetails(order._id, iconOnly),
+    enabled: open,
+  });
+  const linkedOrders = details.data ? [details.data.order, details.data.pairedOrder] : [];
+  const carrier = linkedOrders.map(entry => entry.carrier?.carrierName || "—");
+  const rack = linkedOrders.map(entry =>
+    [entry.rack?.rackName, entry.rack?.rackLocation].filter(Boolean).join(" · ") || "—",
+  );
+  const logisticsLabel = (values: string[]) => values[0] === values[1]
+    ? values[0]
+    : linkedOrders.map((entry, index) => `${entry.poNumber} · ${values[index]}`).join(" / ");
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Badge asChild variant="outline" className={cn(
+          "cursor-pointer border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100",
+          iconOnly && "px-1.5",
+        )}>
+          <button type="button" aria-label="View split order" title="Split order">
+            <Split aria-hidden="true" />
+            {!iconOnly && "Split"}
+          </button>
+        </Badge>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Split Order</DialogTitle>
+          <DialogDescription>Paired delivery to {order.splitStation} · PO {order.splitOrderPo}</DialogDescription>
+        </DialogHeader>
+        {details.isPending && <p role="status" className="text-sm text-muted-foreground">Loading split orders…</p>}
+        {details.isError && <p role="alert" className="text-sm text-destructive">{details.error.message}</p>}
+        {details.data && (
+          <>
+            <dl className="grid gap-2 rounded-lg bg-muted p-3 text-sm sm:grid-cols-2">
+              <div><dt className="font-semibold">Carrier</dt><dd>{logisticsLabel(carrier)}</dd></div>
+              <div><dt className="font-semibold">Rack</dt><dd>{logisticsLabel(rack)}</dd></div>
+            </dl>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {linkedOrders.map((entry, index) => (
+                <section key={entry.poNumber} className="space-y-2 rounded-lg border p-3 text-sm">
+                  <h3 className="font-semibold">{entry.station?.site || entry.station?.stationName || (index === 1 ? order.splitStation : "Selected station")}</h3>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>PO {entry.poNumber}</span>
+                    <Badge variant="outline" className={getStatusColor(entry.currentStatus)}>{entry.currentStatus}</Badge>
+                  </div>
+                  {entry.estimatedDeliveryDate && (
+                    <p className="text-muted-foreground">
+                      {formatInTimeZone(new Date(entry.estimatedDeliveryDate), entry.station?.timezone || "America/Toronto", "MMM d, yyyy")}
+                      {entry.estimatedDeliveryWindow?.start && entry.estimatedDeliveryWindow?.end &&
+                        ` · ${entry.estimatedDeliveryWindow.start}–${entry.estimatedDeliveryWindow.end}`}
+                    </p>
+                  )}
+                  {entry.badgeNo && <p className="text-muted-foreground">Supplier badge {entry.badgeNo}</p>}
+                  <ul className="space-y-1 border-t pt-2">
+                    {sortByFuelGrade(entry.items, grades).map((item, itemIndex) => (
+                      <li key={itemIndex} className="flex justify-between gap-2">
+                        <FuelGradeLabel grade={item.grade} grades={grades} />
+                        <span>{item.ltrs.toLocaleString()} L</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function UpdateStatusDialog({
   order,
   open,
@@ -2134,7 +2229,7 @@ export function UpdateStatusDialog({
                   );
                 })}
 
-                {order.currentStatus === "Created" && (
+                {["Created", "In Transit"].includes(order.currentStatus) && (
                   <Button
                     variant="outline"
                     onClick={() => setPendingStatus("Cancelled")}
@@ -2147,7 +2242,7 @@ export function UpdateStatusDialog({
                         Cancel Order
                       </span>
                       <span className="text-[10px] font-bold text-red-400">
-                        AVAILABLE ONLY IN CREATED STATUS
+                        AVAILABLE IN CREATED OR IN TRANSIT
                       </span>
                     </div>
                   </Button>

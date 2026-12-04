@@ -21,7 +21,10 @@ function FuelGradesRoute() {
 }
 
 const gradeQueryKey = ['fuel-grades'] as const
-type EditorValues = Omit<FuelGradeInput, 'cstoreFuelTypes'> & { cstoreFuelTypes: string }
+type EditorValues = Omit<FuelGradeInput, 'cstoreFuelTypes' | 'kardpollGrades'> & {
+  cstoreFuelTypes: string
+  kardpollGrades: string
+}
 
 function FuelGrades() {
   const queryClient = useQueryClient()
@@ -35,6 +38,7 @@ function FuelGrades() {
       const input = {
         ...values,
         cstoreFuelTypes: values.cstoreFuelTypes.split(',').map(code => code.trim()).filter(Boolean),
+        kardpollGrades: values.kardpollGrades.split(',').map(name => name.trim()).filter(Boolean),
       }
       return id ? fuelGradesService.update(id, input) : fuelGradesService.create(input)
     },
@@ -55,9 +59,13 @@ function FuelGrades() {
       values: {
         name: grade.name, shortName: grade.shortName, color: grade.color, sortOrder: grade.sortOrder,
         cstoreFuelTypes: grade.cstoreFuelTypes?.join(', ') ?? '',
+        kardpollGrades: grade.kardpollGrades?.join(', ') ?? '',
       },
     } : {
-      values: { name: '', shortName: '', color: '#475569', sortOrder: (grades.at(-1)?.sortOrder ?? 0) + 1, cstoreFuelTypes: '' },
+      values: {
+        name: '', shortName: '', color: '#475569', sortOrder: (grades.at(-1)?.sortOrder ?? 0) + 1,
+        cstoreFuelTypes: '', kardpollGrades: '',
+      },
     })
   }
 
@@ -114,6 +122,15 @@ function FuelGrades() {
                 Optional. Separate multiple codes with commas. MID is reserved for the Regular/Premium split.
               </p>
             </div>
+            <div className="max-w-md space-y-1">
+              <label htmlFor="kardpoll-grades" className="text-sm font-medium">Kardpoll Grades</label>
+              <Input id="kardpoll-grades" value={editor.values.kardpollGrades}
+                aria-describedby="kardpoll-grades-help"
+                onChange={(event) => updateField('kardpollGrades', event.target.value)} />
+              <p id="kardpoll-grades-help" className="text-xs text-muted-foreground">
+                Optional. Enter product names as they appear in Kardpoll, including misspellings. Separate names with commas.
+              </p>
+            </div>
             {saveGrade.isError && <p role="alert" className="text-sm text-destructive">{saveGrade.error.message}</p>}
             <div className="flex gap-2">
               <Button type="submit" disabled={saveGrade.isPending}>{saveGrade.isPending ? 'Saving…' : 'Save grade'}</Button>
@@ -141,6 +158,7 @@ function FuelGrades() {
                   <th scope="col" className="p-3">Grade</th>
                   <th scope="col" className="p-3">Short name</th>
                   <th scope="col" className="p-3">CStore Fuel Type</th>
+                  <th scope="col" className="p-3">Kardpoll Grades</th>
                   <th scope="col" className="p-3">Color</th>
                   <th scope="col" className="p-3">Order</th>
                   <th scope="col" className="p-3">Status</th>
@@ -153,6 +171,7 @@ function FuelGrades() {
                     <th scope="row" className="p-3 font-medium">{grade.name}</th>
                     <td className="p-3">{grade.shortName}</td>
                     <td className="p-3">{grade.cstoreFuelTypes?.join(', ') || '—'}</td>
+                    <td className="p-3">{grade.kardpollGrades?.join(', ') || '—'}</td>
                     <td className="p-3">
                       <span className="inline-flex items-center gap-2">
                         <span aria-hidden="true" className="size-4 rounded border" style={{ backgroundColor: grade.color }} />

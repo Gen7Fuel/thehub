@@ -7,6 +7,7 @@ export interface FuelGradeInput {
   color: string
   sortOrder: number
   cstoreFuelTypes?: string[]
+  kardpollGrades?: string[]
 }
 
 export interface FuelGrade extends FuelGradeInput {

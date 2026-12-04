@@ -3089,11 +3089,13 @@ router.get('/lookup', async (req, res) => {
 router.get('/current-inventory', async (req, res) => {
   try {
     const { site, limit } = req.query;
-    if (!site) return res.status(400).json({ message: "site is required" });
+    if (typeof site !== 'string' || !site) return res.status(400).json({ message: "site is required" });
+    const location = await Location.findOne({ $or: [{ stationName: site }, { site }] }).select('csoCode').lean();
+    if (!location?.csoCode) return res.status(404).json({ message: "Station or CSO code not found." });
 
     const limitNum = limit ? parseInt(limit, 10) : null;
 
-    const inventory = await getCurrentInventory(site, limitNum);
+    const inventory = await getCurrentInventory(location.csoCode, limitNum);
 
     res.json({ site, inventory });
 
@@ -3157,9 +3159,11 @@ router.get('/current-inventory', async (req, res) => {
 router.get('/inventory-categories', async (req, res) => {
   try {
     const { site } = req.query;
-    if (!site) return res.status(400).json({ message: "site is required" });
+    if (typeof site !== 'string' || !site) return res.status(400).json({ message: "site is required" });
+    const location = await Location.findOne({ $or: [{ stationName: site }, { site }] }).select('csoCode').lean();
+    if (!location?.csoCode) return res.status(404).json({ message: "Station or CSO code not found." });
 
-    const categories = await getInventoryCategories(site);
+    const categories = await getInventoryCategories(location.csoCode);
     res.json({ categories });
   } catch (err) {
     console.error(err);

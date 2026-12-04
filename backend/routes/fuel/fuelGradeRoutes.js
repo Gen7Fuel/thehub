@@ -7,7 +7,7 @@ const { getPermissionMap } = require('../../utils/permissionStore');
 const { logChange } = require('../../middleware/changeLogger');
 
 const router = express.Router();
-const editableFields = ['name', 'shortName', 'color', 'sortOrder', 'active', 'cstoreFuelTypes'];
+const editableFields = ['name', 'shortName', 'color', 'sortOrder', 'active', 'cstoreFuelTypes', 'kardpollGrades'];
 const gradePermission = 'fuelManagement.manage.grades';
 const optionsPermissions = [
   'fuelManagement.manage', 'fuelManagement.createOrder', 'fuelManagement.workspace', 'fuelManagement.orderPipeline',
@@ -43,6 +43,9 @@ function handleWriteError(res, error) {
     if (error.keyPattern?.cstoreFuelTypes) {
       return res.status(409).json({ message: 'That CStore fuel type code is already assigned to another grade.' });
     }
+    if (error.keyPattern?.kardpollGrades) {
+      return res.status(409).json({ message: 'That Kardpoll grade name is already assigned to another grade.' });
+    }
     return res.status(409).json({ message: 'A fuel grade with that key already exists.' });
   }
   if (error.name === 'ValidationError') {
@@ -52,8 +55,8 @@ function handleWriteError(res, error) {
   return res.status(500).json({ message: 'Failed to save fuel grade.' });
 }
 
-function validCstoreFuelTypes(codes) {
-  return codes === undefined || (Array.isArray(codes) && codes.every(code => typeof code === 'string'));
+function isOptionalStringArray(values) {
+  return values === undefined || (Array.isArray(values) && values.every(value => typeof value === 'string'));
 }
 
 router.get('/', async (req, res) => {
@@ -68,12 +71,17 @@ router.get('/', async (req, res) => {
 
 router.post('/', async (req, res) => {
   try {
-    const { name, shortName, color, sortOrder, cstoreFuelTypes } = req.body ?? {};
-    if (!validCstoreFuelTypes(cstoreFuelTypes)) {
+    const { name, shortName, color, sortOrder, cstoreFuelTypes, kardpollGrades } = req.body ?? {};
+    if (!isOptionalStringArray(cstoreFuelTypes)) {
       return res.status(400).json({ message: 'CStore fuel types must be an array of codes.' });
     }
+    if (!isOptionalStringArray(kardpollGrades)) {
+      return res.status(400).json({ message: 'Kardpoll grades must be an array of names.' });
+    }
     await ensureCstoreFuelTypes();
-    const grade = await FuelGrade.create({ key: name, name, shortName, color, sortOrder, cstoreFuelTypes: cstoreFuelTypes ?? [] });
+    const grade = await FuelGrade.create({
+      key: name, name, shortName, color, sortOrder, cstoreFuelTypes: cstoreFuelTypes ?? [], kardpollGrades,
+    });
     await logChange(req, {
       action: 'create', resourceType: 'fuel-grade', resourceId: grade._id,
       resourceLabel: grade.name, before: null, after: grade.toObject(),
@@ -94,8 +102,11 @@ router.patch('/:id', async (req, res) => {
   if (!fields.length || fields.some((field) => !editableFields.includes(field))) {
     return res.status(400).json({ message: 'Provide editable fuel grade fields. The grade key is permanent.' });
   }
-  if (!validCstoreFuelTypes(req.body.cstoreFuelTypes)) {
+  if (!isOptionalStringArray(req.body.cstoreFuelTypes)) {
     return res.status(400).json({ message: 'CStore fuel types must be an array of codes.' });
+  }
+  if (!isOptionalStringArray(req.body.kardpollGrades)) {
+    return res.status(400).json({ message: 'Kardpoll grades must be an array of names.' });
   }
 
   try {
