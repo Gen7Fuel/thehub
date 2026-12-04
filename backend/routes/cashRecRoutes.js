@@ -1149,13 +1149,32 @@ router.get('/entries', async (req, res) => {
 
 router.post('/kardpoll', express.json({ limit: '1mb' }), async (req, res) => {
   try {
-    const { site, date, litresSold, sales, ar, ar_rows } = req.body || {}
+    const { site, date, csoCode, litresSold, sales, ar, ar_rows, gradeClassification } = req.body || {}
 
     if (!site || !date) {
       return res.status(400).json({ error: 'site and date (YYYY-MM-DD) are required' })
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return res.status(400).json({ error: 'date must be in YYYY-MM-DD format' })
+    }
+
+    if (csoCode !== undefined && (typeof csoCode !== 'string' || !csoCode.trim())) {
+      return res.status(400).json({ error: 'csoCode must be a non-empty string' })
+    }
+
+    if (gradeClassification !== undefined) {
+      if (!Array.isArray(gradeClassification)) {
+        return res.status(400).json({ error: 'gradeClassification must be an array' })
+      }
+      const invalidIndex = gradeClassification.findIndex((row) =>
+        typeof row?.grade !== 'string' || !row.grade.trim() ||
+        !Number.isFinite(row.litersSold) || !Number.isFinite(row.salesDollar)
+      )
+      if (invalidIndex !== -1) {
+        return res.status(400).json({
+          error: `gradeClassification[${invalidIndex}] requires a non-empty grade and numeric litersSold and salesDollar`,
+        })
+      }
     }
 
     const parsed = {
@@ -1165,6 +1184,8 @@ router.post('/kardpoll', express.json({ limit: '1mb' }), async (req, res) => {
       sales: round2(parseFloat(sales) || 0),
       ar: round2(parseFloat(ar) || 0),
       ar_rows: Array.isArray(ar_rows) ? ar_rows : [],
+      csoCode,
+      ...(gradeClassification === undefined ? {} : { gradeClassification }),
     }
 
     const existing = await KardpollReport.findOne({ site, date }).lean()
@@ -1176,6 +1197,8 @@ router.post('/kardpoll', express.json({ limit: '1mb' }), async (req, res) => {
           sales: parsed.sales,
           ar: parsed.ar,
           ar_rows: parsed.ar_rows,
+          ...(csoCode === undefined ? {} : { csoCode: parsed.csoCode }),
+          ...(gradeClassification === undefined ? {} : { gradeClassification }),
         },
         { new: true }
       ).lean()
