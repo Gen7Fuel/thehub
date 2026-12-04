@@ -5,6 +5,18 @@ const api = createFuelResourceApi('/fuel-orders')
 const opts = (permission: string, source: string, action: 'read' | 'create' | 'update', message: string) =>
   actionOptions(permission, source, action, 'fuel-order', message)
 
+export interface SplitFuelOrderDetails {
+  poNumber: string
+  station?: { site?: string; stationName?: string; timezone?: string }
+  currentStatus: string
+  estimatedDeliveryDate?: string
+  estimatedDeliveryWindow?: { start?: string; end?: string }
+  carrier?: { carrierName?: string }
+  rack?: { rackName?: string; rackLocation?: string }
+  badgeNo?: string
+  items: { grade: string; ltrs: number }[]
+}
+
 export function buildFuelOrderAccessGroupId(source: string, date: string, stationIds: string[]) {
   const value = `${source}|${date}|${[...stationIds].sort().join('|')}`
   let hash = 2166136261
@@ -33,6 +45,17 @@ export const fuelOrdersService = {
   },
   checkExisting<T = unknown>(stationId: string, orderDate: string) {
     return api.get<T>('/check-existing', { stationId, orderDate }, opts('fuelManagement.createOrder', 'fuel-management.create-order', 'read', `Existing fuel orders checked for station ${stationId} on ${orderDate}`))
+  },
+  getSplitDetails(id: string, fromPipeline = false) {
+    return api.get<{ order: SplitFuelOrderDetails; pairedOrder: SplitFuelOrderDetails }>(
+      `/${encodeURIComponent(id)}/split`, undefined,
+      opts(
+        fromPipeline ? 'fuelManagement.orderPipeline' : 'fuelManagement.workspace',
+        fromPipeline ? 'fuel-management.order-pipeline' : 'fuel-management.workspace',
+        'read',
+        'Linked split fuel orders viewed',
+      ),
+    )
   },
   getRetainPoNumber<T = unknown>(sourceOrderId: string, stationId: string, orderDate: string) {
     return api.get<T>('/retain-po-number', { sourceOrderId, stationId, orderDate }, opts('fuelManagement.workspace.updateOrderStatus', 'fuel-management.workspace', 'read', `Retain PO number calculated from fuel order ${sourceOrderId}`))

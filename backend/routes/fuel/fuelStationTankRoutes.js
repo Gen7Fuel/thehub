@@ -6,6 +6,7 @@ const Location = require("../../models/Location");
 const FuelStationTank = require("../../models/fuel/FuelStationTank");
 const FuelSales = require("../../models/fuel/FuelSales");
 const FuelOrder = require("../../models/fuel/FuelOrder");
+const { createKardpollSalesResolver } = require("../../services/kardpollFuelSales");
 const {
   getLiveTankVolumes,
   getSingleTankHistoryByDay,
@@ -110,12 +111,9 @@ router.get("/stations", async (req, res) => {
 });
 
 // Native Helper: Get 3-week average for a specific day of week
-async function getAverageSales(stationId, targetDate) {
-  const dayOfWeek = new Intl.DateTimeFormat("en-US", {
-    weekday: "long",
-  }).format(targetDate);
-  const startOfTarget = new Date(targetDate);
-  startOfTarget.setHours(0, 0, 0, 0);
+async function getAverageSales(stationId, targetDate, getCardlockSales, getPosGrade) {
+  const dayOfWeek = targetDate.clone().locale("en").format("dddd");
+  const startOfTarget = new Date(`${targetDate.format("YYYY-MM-DD")}T00:00:00.000Z`);
 
   // Fetch up to 5 instances to increase the chance of finding 3 "good" data points
   const pastSales = await FuelSales.find({
@@ -127,21 +125,36 @@ async function getAverageSales(stationId, targetDate) {
     .limit(5)
     .lean();
 
-  if (!pastSales.length) return {};
+  const posByDate = new Map();
+  for (const record of pastSales) {
+    const date = record.date.toISOString().slice(0, 10);
+    if (!posByDate.has(date)) posByDate.set(date, record.salesData);
+  }
+  const recentWeekdays = Array.from({ length: 5 }, (_, index) =>
+    targetDate.clone().subtract(index + 1, "weeks").format("YYYY-MM-DD"),
+  );
+  const dates = [...new Set([...posByDate.keys(), ...recentWeekdays])];
+  const cardlockByDate = await getCardlockSales(dates);
+  const sampleDates = dates.filter(date =>
+    posByDate.has(date) || cardlockByDate.get(date)?.volumes.size,
+  ).sort().reverse().slice(0, 5);
 
-  // 1. Group volumes by grade across all fetched days
-  const gradeVolumes = {};
-  pastSales.forEach((record) => {
-    record.salesData.forEach((item) => {
-      if (!gradeVolumes[item.grade]) gradeVolumes[item.grade] = [];
-      // Only collect values > 0
-      if (item.volume && item.volume > 0) {
-        gradeVolumes[item.grade].push(item.volume);
-      }
-    });
-  });
+  // Combine POS and Cardlock for each business date before filtering outliers.
+  const gradeVolumes = Object.create(null);
+  for (const date of sampleDates) {
+    const dailyVolumes = new Map(cardlockByDate.get(date)?.volumes);
+    for (const { grade, volume } of posByDate.get(date) ?? []) {
+      const tankGrade = getPosGrade(grade);
+      dailyVolumes.set(tankGrade, (dailyVolumes.get(tankGrade) ?? 0) + (volume || 0));
+    }
+    for (const [grade, volume] of dailyVolumes) {
+      if (volume <= 0) continue;
+      gradeVolumes[grade] ??= [];
+      gradeVolumes[grade].push(volume);
+    }
+  }
 
-  const averages = {};
+  const averages = Object.create(null);
 
   Object.keys(gradeVolumes).forEach((grade) => {
     let volumes = gradeVolumes[grade];
@@ -390,7 +403,7 @@ router.get("/station/:stationId", async (req, res) => {
 
     // 1. Setup Station Timezone
     const station = await Location.findById(stationId)
-      .select("timezone")
+      .select("timezone site stationName csoCode")
       .lean();
     const tz = station?.timezone || "America/Toronto";
 
@@ -402,13 +415,20 @@ router.get("/station/:stationId", async (req, res) => {
     const isToday = targetDate.isSame(stationNow, "day");
     const isFuture = targetDate.isAfter(stationNow, "day");
 
-    const dateStrnew = targetDate.format("YYYY-MM-DD");
+    const targetDay = targetDate.format("YYYY-MM-DD");
 
     // 3. Fetch Base Data
-    const [tanks, avgSales] = await Promise.all([
-      FuelStationTank.find({ stationId }).lean(),
-      getAverageSales(stationId, targetDate.toDate()),
+    const tanks = await FuelStationTank.find({ stationId }).lean();
+    const regularGrade = tanks.some(tank => tank.grade === "E15") &&
+      !tanks.some(tank => tank.grade === "Regular") ? "E15" : "Regular";
+    const getCardlockSales = await createKardpollSalesResolver(station, regularGrade);
+    const getPosGrade = grade => grade === "Regular" ? regularGrade : grade;
+    const estimateSales = day => getAverageSales(stationId, day, getCardlockSales, getPosGrade);
+    const [avgSales, cardlockByDate] = await Promise.all([
+      isPast ? {} : estimateSales(targetDate),
+      getCardlockSales([targetDay]),
     ]);
+    const cardlockSales = cardlockByDate.get(targetDay);
 
     // 4. Projection Pipeline (for Future dates)
     let gradePipeline = {};
@@ -441,10 +461,7 @@ router.get("/station/:stationId", async (req, res) => {
       });
 
       // Step B: IMPORTANT - Add Today's deliveries and subtract Today's sales
-      const todayAvgSales = await getAverageSales(
-        stationId,
-        stationNow.toDate(),
-      );
+      const todayAvgSales = isToday ? avgSales : await estimateSales(stationNow);
       const todayOrders = await FuelOrder.find({
         station: stationId,
         currentStatus: { $ne: "Cancelled" },
@@ -478,7 +495,7 @@ router.get("/station/:stationId", async (req, res) => {
       if (isFuture) {
         let cursor = stationNow.clone().add(1, "day"); // Start from Tomorrow
         while (cursor.isBefore(targetDate, "day")) {
-          const dayAvg = await getAverageSales(stationId, cursor.toDate());
+          const dayAvg = await estimateSales(cursor);
           const dayOrders = await FuelOrder.find({
             station: stationId,
             currentStatus: { $ne: "Cancelled" },
@@ -517,6 +534,7 @@ router.get("/station/:stationId", async (req, res) => {
     const endOfTarget = targetDate.clone().endOf("day").toDate();
     const utcMidnight = new Date(`${dateStr}T00:00:00.000Z`);
 
+    const salesQuery = { stationId, date: { $in: [utcMidnight, startOfTarget] } };
     const [orders, actualSalesRecord] = await Promise.all([
       FuelOrder.find({
         station: stationId,
@@ -524,11 +542,13 @@ router.get("/station/:stationId", async (req, res) => {
         estimatedDeliveryDate: { $gte: startOfTarget, $lte: endOfTarget },
       }).lean(),
 
-      FuelSales.findOne({
-        stationId,
-        date: { $in: [utcMidnight, startOfTarget] },
-      }).lean(),
+      FuelSales.findOne(salesQuery).lean(),
     ]);
+    const posVolumes = new Map();
+    for (const { grade, volume } of actualSalesRecord?.salesData ?? []) {
+      const tankGrade = getPosGrade(grade);
+      posVolumes.set(tankGrade, (posVolumes.get(tankGrade) ?? 0) + (volume || 0));
+    }
 
     // 6. Enrichment Logic
     const enrichedTanks = tanks.map((tank) => {
@@ -539,9 +559,8 @@ router.get("/station/:stationId", async (req, res) => {
 
       const tanksOfSameGrade =
         tanks.filter((t) => t.grade === tank.grade).length || 1;
-      const salesEntry = actualSalesRecord?.salesData?.find(
-        (s) => s.grade === tank.grade,
-      );
+      const posVolume = posVolumes.get(tank.grade) ?? 0;
+      const cardlockVolume = cardlockSales.volumes.get(tank.grade) ?? 0;
 
       // --- E15 LOGIC TWEAK ---
       // If the tank grade is Regular, look up both Regular and E15 volumes within target day orders
@@ -601,12 +620,11 @@ router.get("/station/:stationId", async (req, res) => {
         }
 
         if (isPast) {
-          estSalesL = (salesEntry?.volume || 0) / tanksOfSameGrade;
+          estSalesL = (posVolume + cardlockVolume) / tanksOfSameGrade;
         } else {
           estSalesL = (avgSales[tank.grade] || 0) / tanksOfSameGrade;
-          currentSalesL = actualSalesRecord?.isLive
-            ? (salesEntry?.volume || 0) / tanksOfSameGrade
-            : 0;
+          const livePosVolume = actualSalesRecord?.isLive ? posVolume : 0;
+          currentSalesL = (livePosVolume + cardlockVolume) / tanksOfSameGrade;
           closingL = openingL + splitOrders - estSalesL;
         }
       } else if (isFuture) {
@@ -629,6 +647,7 @@ router.get("/station/:stationId", async (req, res) => {
       tanks: enrichedTanks,
       lastTransaction: actualSalesRecord?.lastTransactionAt || null,
       stationToday: stationNow.format("YYYY-MM-DD"),
+      hasCardlockSales: cardlockSales.hasSales,
     });
   } catch (err) {
     res.status(500).json({ message: err.message });

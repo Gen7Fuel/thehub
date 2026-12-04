@@ -29,6 +29,8 @@ const fuelOrderSchema = new mongoose.Schema({
   badgeNo: { type: String },
   carrier: { type: mongoose.Schema.Types.ObjectId, ref: "FuelCarrier" },
   station: { type: mongoose.Schema.Types.ObjectId, ref: "Location" },
+  splitStation: { type: String, trim: true },
+  splitOrderPo: { type: String, trim: true },
   bolLinked: { type: Boolean, default: false },
   bolNumbers: { type: [String], default: [] },
   items: [{

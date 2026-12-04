@@ -10,16 +10,17 @@ import { sortByFuelGrade } from '@/lib/fuelGradeDisplay'
 import { format, addDays, startOfDay, isAfter, isBefore } from 'date-fns';
 import {
   ChevronLeft, ChevronRight, Filter, ArrowRight,
-  MapPin, ClipboardList, Eye, Clock, TrendingDown, Droplets, Loader2
+  MapPin, ClipboardList, Eye, Clock, TrendingDown, Droplets, Loader2, Split
 } from 'lucide-react';
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger
 } from "@/components/ui/dialog";
 import { getGradeTheme } from "./manage/locations/$id"
-import { getStatusColor } from './workspace';
+import { getStatusColor, SplitOrderBadge } from './workspace';
 import { formatInTimeZone } from 'date-fns-tz';
 
 export const Route = createFileRoute(
@@ -131,6 +132,10 @@ export function OrderPipelineComponent() {
                     <span className="text-[11px] font-black uppercase text-slate-700">{status.label}</span>
                   </div>
                 ))}
+                <div className="flex items-center gap-2">
+                  <Split aria-hidden="true" className="h-3.5 w-3.5 text-indigo-800" />
+                  <span className="text-[11px] font-black uppercase text-slate-700">Split Order</span>
+                </div>
               </div>
 
               {/* Inventory Risks */}
@@ -372,9 +377,16 @@ function PipelineBlock({
               {site.fuelStationNumber}
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-slate-800 uppercase leading-tight truncate">
-                {site.stationName}
-              </h3>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h3 className="text-sm font-black text-slate-800 uppercase leading-tight truncate">
+                  {site.stationName}
+                </h3>
+                {isPast && site.gvmLocationName?.trim() && tankData?.hasCardlockSales === false && (
+                  <Badge variant="outline" className="border-amber-300 bg-amber-50 text-[10px] text-amber-900">
+                    Missing Cardlock sales
+                  </Badge>
+                )}
+              </div>
               <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">
                 {site.province}
               </p>
@@ -516,6 +528,7 @@ function PipelineBlock({
                         <div className="flex items-center gap-2">
                           <ArrowRight className="h-3 w-3 text-orange-600" />
                           <span className="text-[10px] font-black text-slate-500">{order.poNumber}</span>
+                          {order.splitStation && order.splitOrderPo && <SplitOrderBadge order={order} grades={grades} iconOnly />}
                         </div>
                         <span className="text-[8px] font-black text-orange-600 uppercase">Rescheduled</span>
                       </div>
@@ -533,6 +546,7 @@ function PipelineBlock({
                     <div className="flex justify-between items-center">
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] font-black uppercase">{order.poNumber}</span>
+                        {order.splitStation && order.splitOrderPo && <SplitOrderBadge order={order} grades={grades} iconOnly />}
                         {arrivedHereFromHistory && (
                           <span className="text-[8px] px-1 bg-white/50 rounded text-slate-600 font-bold uppercase">
                             From {formatSafeDate(order.originalDeliveryDate)}

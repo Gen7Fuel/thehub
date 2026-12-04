@@ -35,6 +35,7 @@ const KardpollReportSchema = new mongoose.Schema(
 )
 
 KardpollReportSchema.index({ site: 1, date: -1 })
+KardpollReportSchema.index({ csoCode: 1, date: -1 })
 
 KardpollReportSchema.statics.fromParsed = function (payload = {}) {
   const { litresSold, sales, ar, date, site, csoCode, ar_rows = [], gradeClassification = [] } = payload

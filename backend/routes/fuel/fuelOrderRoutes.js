@@ -187,6 +187,7 @@ async function processUpcomingOrderNotifications() {
   const latestUTC = moment().utc().add(4, 'days').endOf('day').toDate();
 
   const allOrders = await FuelOrder.find({
+    currentStatus: { $in: ['Created', 'In Transit'] },
     estimatedDeliveryDate: {
       $gte: earliestUTC,
       $lte: latestUTC
@@ -399,6 +400,32 @@ router.get('/workspace-orders', async (req, res) => {
   }
 });
 
+router.get('/:id/split', async (req, res) => {
+  try {
+    if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid fuel order ID.' });
+    }
+
+    const select = 'poNumber splitOrderPo station currentStatus estimatedDeliveryDate estimatedDeliveryWindow items carrier rack badgeNo';
+    const withDetails = query => query.select(select)
+      .populate('station', 'site stationName timezone')
+      .populate('carrier', 'carrierName')
+      .populate('rack', 'rackName rackLocation')
+      .lean();
+
+    const order = await withDetails(FuelOrder.findById(req.params.id));
+    const pairedOrder = order?.splitOrderPo && await withDetails(FuelOrder.findOne({
+      poNumber: order.splitOrderPo,
+      splitOrderPo: order.poNumber,
+      station: { $ne: order.station?._id },
+    }));
+    if (!pairedOrder) return res.status(404).json({ message: 'Linked split order not found.' });
+    res.json({ order, pairedOrder });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 router.get('/check-existing', async (req, res) => {
   try {
     const { stationId, orderDate } = req.query; // orderDate is "YYYY-MM-DD"
@@ -444,19 +471,24 @@ router.post('/', async (req, res) => {
       rackId, supplierId, carrierId,
       orderDate, deliveryDate,
       startTime, endTime,
-      isSplit, orders // Each order now contains its own badgeNo
+      isSplit, orders: submittedOrders
     } = req.body;
 
     if (![rackId, supplierId, carrierId].every(id => mongoose.isObjectIdOrHexString(id))) {
       return res.status(400).json({ message: 'Select a valid rack, supplier, and carrier.' });
     }
-    if (!Array.isArray(orders) || orders.length === 0 || orders.some(order =>
-      !mongoose.isObjectIdOrHexString(order?.stationId) || !Array.isArray(order?.items))) {
-      return res.status(400).json({ message: 'Provide orders with a destination station and grade items.' });
+    if (!Array.isArray(submittedOrders) || submittedOrders.length === 0 || submittedOrders.some(order =>
+      !mongoose.isObjectIdOrHexString(order?.stationId) || !Array.isArray(order?.items) ||
+      typeof order.poNumber !== 'string' || !order.poNumber.trim())) {
+      return res.status(400).json({ message: 'Provide orders with a PO number, destination station, and grade items.' });
     }
+    const orders = submittedOrders.map(order => ({ ...order, poNumber: order.poNumber.trim() }));
 
     // 1. Duplicate & Logistics Check
     const poNumbers = orders.map(o => o.poNumber);
+    if (new Set(poNumbers).size !== poNumbers.length) {
+      return res.status(400).json({ message: 'Each order in the batch must have a distinct PO number.' });
+    }
     const existing = await FuelOrder.findOne({ poNumber: { $in: poNumbers } });
     if (existing) return res.status(400).json({ message: `Duplicate PO: ${existing.poNumber}` });
 
@@ -466,7 +498,7 @@ router.post('/', async (req, res) => {
       FuelSupplier.findById(supplierId).lean(),
       FuelCarrier.findById(carrierId).lean(),
       FuelGrade.find({ active: true }, 'key name sortOrder').sort({ sortOrder: 1, key: 1 }).lean(),
-      Location.find({ _id: { $in: stationIds } }, '_id timezone stationName fuelCustomerName').lean(),
+      Location.find({ _id: { $in: stationIds } }, '_id timezone site stationName fuelCustomerName').lean(),
       FuelStationTank.find({ stationId: { $in: stationIds } }, 'stationId grade').lean(),
     ]);
     if (!rack || !supplier || !carrier || String(supplier.associatedRack) !== String(rack._id)) {
@@ -512,6 +544,23 @@ router.post('/', async (req, res) => {
       if (!hasVolume) return res.status(400).json({ message: `PO ${order.poNumber} has no fuel volume.` });
     }
 
+    const splitLinks = new Map();
+    if (isSplit === true && stationIds.length === 2) {
+      const loadsByBadge = new Map();
+      for (const order of orders) {
+        if (!loadsByBadge.has(order.badgeNo)) loadsByBadge.set(order.badgeNo, []);
+        loadsByBadge.get(order.badgeNo).push(order);
+      }
+      for (const load of loadsByBadge.values()) {
+        if (load.length !== 2 || String(load[0].stationId).toLowerCase() === String(load[1].stationId).toLowerCase()) continue;
+        const [first, second] = load;
+        for (const [order, peer] of [[first, second], [second, first]]) {
+          const station = stationById.get(String(peer.stationId).toLowerCase());
+          splitLinks.set(order.poNumber, { splitStation: station.site || station.stationName, splitOrderPo: peer.poNumber });
+        }
+      }
+    }
+
     // 2. Process Orders & Group for Email
     let attachments = [];
     let savedOrders = [];
@@ -537,6 +586,7 @@ router.post('/', async (req, res) => {
         badgeNo: orderData.badgeNo, // Mapping specific badge
         carrier: carrierId,
         station: orderData.stationId,
+        ...splitLinks.get(orderData.poNumber),
         items: orderData.items,
         currentStatus: "Created",
         statusHistory: [{ status: "Created", timestamp: new Date() }]
@@ -708,6 +758,9 @@ router.post('/retain', async (req, res) => {
 
     if (!sourceOrder) return res.status(404).json({ message: 'Source order not found.' });
     if (!station) return res.status(404).json({ message: 'Retain delivery station not found.' });
+    if (['Delivered', 'Cancelled'].includes(sourceOrder.currentStatus)) {
+      return res.status(409).json({ message: 'Delivered and cancelled orders are locked for status updates.' });
+    }
 
     const sourceStation = await Location.findById(sourceOrder.station)
       .select('fuelCustomerName stationName site')
@@ -822,9 +875,17 @@ router.put('/:id', async (req, res) => {
     if (!order) return res.status(404).json({ message: "Order not found" });
     const before = order.toObject();
 
-    // Enforce business constraint rule: Cancelled requires a payload comment text block
-    if (currentStatus === 'Cancelled' && (!comment || !comment.text.trim())) {
-      return res.status(400).json({ message: "A comment reason is strictly required to cancel an order." });
+    if (currentStatus && ['Delivered', 'Cancelled'].includes(order.currentStatus)) {
+      return res.status(409).json({ message: 'Delivered and cancelled orders are locked for status updates.' });
+    }
+    const commentText = typeof comment?.text === 'string' ? comment.text.trim() : '';
+    if (currentStatus === 'Cancelled') {
+      if (!['Created', 'In Transit'].includes(order.currentStatus)) {
+        return res.status(409).json({ message: 'Only Created or In Transit orders can be cancelled.' });
+      }
+      if (!commentText) {
+        return res.status(400).json({ message: 'A comment reason is strictly required to cancel an order.' });
+      }
     }
 
     if (estimatedDeliveryDate) {
@@ -848,9 +909,9 @@ router.put('/:id', async (req, res) => {
     }
 
     // Append standard or reason comments safely to the array history if present
-    if (comment && comment.text.trim()) {
+    if (commentText) {
       order.comments.push({
-        text: comment.text.trim(),
+        text: commentText,
         author: authorName,
         timestamp: new Date()
       });
@@ -867,6 +928,7 @@ router.put('/:id', async (req, res) => {
 
     // Process State Changes
     if (currentStatus && currentStatus !== order.currentStatus) {
+      order.$where = { currentStatus: order.currentStatus };
       order.currentStatus = currentStatus;
       order.statusHistory.push({ status: currentStatus, timestamp: new Date() });
     }
@@ -879,6 +941,9 @@ router.put('/:id', async (req, res) => {
     });
     res.json(order);
   } catch (err) {
+    if (err.name === 'DocumentNotFoundError' || err.name === 'VersionError') {
+      return res.status(409).json({ message: 'The order changed while you were editing it. Refresh and try again.' });
+    }
     res.status(500).json({ message: err.message });
   }
 });

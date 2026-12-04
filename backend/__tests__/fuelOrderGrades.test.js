@@ -8,17 +8,30 @@ const [rackId, supplierId, carrierId, firstStation, secondStation] = Array.from(
   String(index + 1).padStart(24, '0'));
 const orderSource = readFileSync(new URL('../routes/fuel/fuelOrderRoutes.js', import.meta.url), 'utf8');
 
-function setUpOrders({ secondTankGrade = 'Regular', upcomingOrders = [] } = {}) {
+function setUpOrders({ secondTankGrade = 'Regular', upcomingOrders = [], existingOrder, pairedOrder } = {}) {
   const routes = new Map();
   const saved = [];
   const queue = { add: vi.fn().mockResolvedValue({ id: 'draft-test' }) };
   const notificationQueue = { add: vi.fn().mockResolvedValue({ id: 'notification-test' }) };
+  const detailQuery = (record) => ({
+    select() { return this; },
+    populate() { return this; },
+    async lean() { return record; },
+  });
+  const lookupPair = vi.fn(filter => detailQuery(
+    pairedOrder?.poNumber === filter.poNumber && pairedOrder?.splitOrderPo === filter.splitOrderPo &&
+      pairedOrder.station?._id !== filter.station?.$ne ? pairedOrder : null,
+  ));
 
   class FuelOrder {
     constructor(data) { this.data = data; this._id = data.poNumber; }
-    static async findOne() { return null; }
-    static find() {
-      const result = Promise.resolve(upcomingOrders);
+    static findOne(filter) { return typeof filter.poNumber === 'string' ? lookupPair(filter) : null; }
+    static findById(id) { return id === 'order-1' ? existingOrder : detailQuery(existingOrder); }
+    static find(filter) {
+      const allowedStatuses = filter.currentStatus?.$in;
+      const result = Promise.resolve(upcomingOrders.filter(order =>
+        !allowedStatuses || allowedStatuses.includes(order.currentStatus),
+      ));
       result.populate = () => result;
       return result;
     }
@@ -36,7 +49,7 @@ function setUpOrders({ secondTankGrade = 'Regular', upcomingOrders = [] } = {}) 
   const dependencies = {
     express: { Router: () => ({
       get: (path, handler) => routes.set(path, handler),
-      put() {},
+      put: (path, handler) => routes.set(path, handler),
       post: (path, handler) => routes.set(path, handler),
     }) },
     mongoose,
@@ -65,10 +78,10 @@ function setUpOrders({ secondTankGrade = 'Regular', upcomingOrders = [] } = {}) 
   };
   runInNewContext(orderSource, { require: name => dependencies[name], module: { exports: {} }, console });
 
-  async function submit(orders) {
+  async function submit(orders, isSplit = true) {
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
     await routes.get('/')({ body: {
-      rackId, supplierId, carrierId, orders, isSplit: true,
+      rackId, supplierId, carrierId, orders, isSplit,
       orderDate: '2026-11-20', deliveryDate: '2026-11-21', startTime: '08:00', endTime: '12:00',
     } }, res);
     return res;
@@ -80,7 +93,19 @@ function setUpOrders({ secondTankGrade = 'Regular', upcomingOrders = [] } = {}) 
     return res;
   }
 
-  return { submit, saved, queue, notifyUpcoming, notificationQueue };
+  async function update(body) {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await routes.get('/:id')({ params: { id: 'order-1' }, body, user: { firstName: 'Test' } }, res);
+    return res;
+  }
+
+  async function getSplitDetails() {
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+    await routes.get('/:id/split')({ params: { id: firstStation } }, res);
+    return res;
+  }
+
+  return { submit, saved, queue, notifyUpcoming, notificationQueue, update, getSplitDetails };
 }
 
 function order(stationId, poNumber, badgeNo, grades) {
@@ -101,11 +126,51 @@ describe('Fuel order grade validation and drafts', () => {
     const res = await submit(orders);
     expect(res.status).toHaveBeenCalledWith(201);
     expect(saved.map(entry => entry.items)).toEqual(orders.map(entry => entry.items));
+    expect(saved.map(({ splitStation, splitOrderPo }) => [splitStation, splitOrderPo])).toEqual([
+      ['Station B', 'B1'], ['Station B', 'B2'],
+      ['Station A', 'A1'], ['Station A', 'A2'],
+    ]);
     const { draftPayload } = queue.add.mock.calls[0][1];
     expect(draftPayload.attachments).toHaveLength(4);
     expect(draftPayload.body.content).toContain('1K Premium &lt;Blend&gt;<br>1K Regular');
     expect(draftPayload.body.content).toContain('1K E15');
     expect(draftPayload.body.content).toContain('FOR ANY LOAD DELIVERED TO MULTIPLE STATIONS');
+  });
+
+  it('does not link a multi-badge order at one station', async () => {
+    const { submit, saved } = setUpOrders();
+    const res = await submit([
+      order(firstStation, 'A1', 'primary', ['Regular']),
+      order(firstStation, 'A2', 'secondary', ['E15']),
+    ], false);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(saved).toHaveLength(2);
+    expect(saved.every(entry => !entry.splitStation && !entry.splitOrderPo)).toBe(true);
+  });
+
+  it('leaves a badge load unlinked when only one station has volume for it', async () => {
+    const { submit, saved } = setUpOrders();
+    const res = await submit([
+      order(firstStation, 'A1', 'primary', ['Regular']),
+      order(firstStation, 'A2', 'secondary', ['E15']),
+      order(secondStation, 'B1', 'primary', ['Regular']),
+    ]);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(saved.map(entry => entry.splitOrderPo)).toEqual(['B1', undefined, 'A1']);
+  });
+
+  it('loads the linked order only when both POs point to each other', async () => {
+    const existingOrder = { poNumber: 'A1', splitOrderPo: 'B1', station: { _id: firstStation } };
+    const pairedOrder = { poNumber: 'B1', splitOrderPo: 'A1', station: { _id: secondStation } };
+    const linked = await setUpOrders({ existingOrder, pairedOrder }).getSplitDetails();
+    expect(linked.json).toHaveBeenCalledWith({ order: existingOrder, pairedOrder });
+
+    const incomplete = await setUpOrders({
+      existingOrder, pairedOrder: { ...pairedOrder, splitOrderPo: 'A2' },
+    }).getSplitDetails();
+    expect(incomplete.status).toHaveBeenCalledWith(404);
   });
 
   it.each([
@@ -128,6 +193,7 @@ it('includes E15, custom, archived and unknown grades with litres in both upcomi
   const estimatedDeliveryDate = moment().tz(timezone).add(1, 'day').startOf('day').toDate();
   const { notifyUpcoming, notificationQueue, queue } = setUpOrders({
     upcomingOrders: [{
+      currentStatus: 'In Transit',
       estimatedDeliveryDate,
       station: { timezone, province: 'British Columbia', stationName: 'Station B' },
       poNumber: 'B1',
@@ -139,6 +205,24 @@ it('includes E15, custom, archived and unknown grades with litres in both upcomi
         { grade: 'Archived Blend', ltrs: 300 },
         { grade: 'Zero Grade', ltrs: 0 },
       ],
+    }, {
+      currentStatus: 'Cancelled',
+      estimatedDeliveryDate,
+      station: { timezone, province: 'British Columbia', stationName: 'Cancelled Station' },
+      poNumber: 'C1',
+      items: [{ grade: 'Regular', ltrs: 9000 }],
+    }, {
+      currentStatus: 'Delivered',
+      estimatedDeliveryDate,
+      station: { timezone, province: 'British Columbia', stationName: 'Delivered Station' },
+      poNumber: 'D1',
+      items: [{ grade: 'Regular', ltrs: 9000 }],
+    }, {
+      currentStatus: 'Created',
+      estimatedDeliveryDate,
+      station: { timezone, province: 'British Columbia', stationName: 'Created Station' },
+      poNumber: 'E1',
+      items: [{ grade: 'Regular', ltrs: 9000 }],
     }],
   });
 
@@ -150,7 +234,47 @@ it('includes E15, custom, archived and unknown grades with litres in both upcomi
   for (const [job, { html }] of notificationQueue.add.mock.calls) {
     expect(job).toBe('sendFuelOrderNotification');
     expect([...html.matchAll(/<b style="color: #4a5568;">([^<]+):<\/b>/g)].map(([, grade]) => grade))
-      .toEqual(['Premium &lt;Blend&gt;', 'Regular', 'E15', 'Former Blend', 'Unknown &lt;Grade&gt;']);
+      .toEqual(['Regular', 'Premium &lt;Blend&gt;', 'Regular', 'E15', 'Former Blend', 'Unknown &lt;Grade&gt;']);
     expect(html).toContain('E15:</b> ' + (1500).toLocaleString() + 'L');
+    expect(html).not.toContain('Cancelled Station');
+    expect(html).not.toContain('Delivered Station');
+    expect(html).toContain('Created Station');
   }
+});
+
+describe('Fuel order status updates', () => {
+  function existingOrder(currentStatus) {
+    const data = { currentStatus, comments: [], statusHistory: [] };
+    return { ...data, save: vi.fn(), toObject: () => data };
+  }
+
+  it.each(['Created', 'In Transit'])('cancels a %s order and records the reason', async status => {
+    const order = existingOrder(status);
+    const { update } = setUpOrders({ existingOrder: order });
+    const res = await update({ currentStatus: 'Cancelled', comment: { text: '  Load withdrawn  ' } });
+    expect(res.status).not.toHaveBeenCalled();
+    expect(order.currentStatus).toBe('Cancelled');
+    expect(order.comments).toEqual([expect.objectContaining({ text: 'Load withdrawn', author: 'Test' })]);
+    expect(order.statusHistory).toEqual([expect.objectContaining({ status: 'Cancelled' })]);
+    expect(order.save).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['Delivered', 'Cancelled'],
+    ['Cancelled', 'In Transit'],
+  ])('rejects a status update from %s to %s', async (status, currentStatus) => {
+    const order = existingOrder(status);
+    const { update } = setUpOrders({ existingOrder: order });
+    const res = await update({ currentStatus, comment: { text: 'Load withdrawn' } });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(order.save).not.toHaveBeenCalled();
+  });
+
+  it('requires a cancellation reason', async () => {
+    const order = existingOrder('In Transit');
+    const { update } = setUpOrders({ existingOrder: order });
+    const res = await update({ currentStatus: 'Cancelled', comment: {} });
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(order.save).not.toHaveBeenCalled();
+  });
 });
