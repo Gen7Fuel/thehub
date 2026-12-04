@@ -11,6 +11,15 @@ const ArRowSchema = new mongoose.Schema(
   { _id: false }
 )
 
+const GradeClassificationSchema = new mongoose.Schema(
+  {
+    grade: { type: String, required: true, trim: true },
+    litersSold: { type: Number, required: true, validate: Number.isFinite },
+    salesDollar: { type: Number, required: true, validate: Number.isFinite },
+  },
+  { _id: false }
+)
+
 const KardpollReportSchema = new mongoose.Schema(
   {
     litresSold: { type: Number, required: true },
@@ -18,7 +27,9 @@ const KardpollReportSchema = new mongoose.Schema(
     ar: { type: Number, required: true },
     date: { type: String, required: true }, // store "YYYY-MM-DD" as string
     site: { type: String, required: true },
+    csoCode: { type: String, trim: true },
     ar_rows: { type: [ArRowSchema], default: [] },
+    gradeClassification: { type: [GradeClassificationSchema], default: [] },
   },
   { timestamps: true }
 )
@@ -26,7 +37,7 @@ const KardpollReportSchema = new mongoose.Schema(
 KardpollReportSchema.index({ site: 1, date: -1 })
 
 KardpollReportSchema.statics.fromParsed = function (payload = {}) {
-  const { litresSold, sales, ar, date, site, ar_rows = [] } = payload
+  const { litresSold, sales, ar, date, site, csoCode, ar_rows = [], gradeClassification = [] } = payload
   const toYmd = (d) => {
     if (!d) return undefined
     if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d
@@ -42,7 +53,9 @@ KardpollReportSchema.statics.fromParsed = function (payload = {}) {
     ar,
     date: toYmd(date),
     site,
+    csoCode,
     ar_rows,
+    gradeClassification,
   })
 }
 
