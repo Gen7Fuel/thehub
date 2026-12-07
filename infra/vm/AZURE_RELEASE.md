@@ -69,16 +69,43 @@ which release is active before rerunning a current main release.
 
 ## Release failure and recovery
 
-Hub backend updates pause queues, drain active jobs and stop the existing split
-roles. The dispatcher brings up the API, worker and scheduler, verifies health,
-then restores the original queue pause flags. Pure queue additions use the
+Hub backend updates pause queues and drain active jobs before replacing the
+worker and scheduler. The existing API continues serving and can enqueue jobs
+during the drain. Compose replaces the API at cutover, so a single-replica
+update can still have a brief interruption. The dispatcher then starts the
+worker and scheduler, verifies health, and restores the original pause flags. Pure queue additions use the
 candidate image's queue helper for both phases, including after a rollback.
-Removing, renaming or reordering existing queues, or changing migration files,
-requires a coordinated release. Desk updates only `api` and
+Removing, renaming or reordering existing queues requires a coordinated release.
+Desk updates only `api` and
 `caddy`. The existing VPS owns the CDN backup during migration. The dispatcher
 uses `--no-deps` for application deploys.
 
+### Online PostgreSQL migrations
+
+Add a new, transactional migration to `backend/pg/online-migrations.json` in
+the same review when the change can run concurrently with the active API,
+worker and scheduler and the previous images can still run after it commits.
+Review table lock duration and data compatibility, including writes made by
+the candidate before an image rollback. Use a coordinated release for edits,
+removals, backfills that cannot finish within the online timeouts, and changes
+that require old processes to stop first.
+
+The dispatcher validates the migration files and runs the candidate's migration
+helper under the deployment lock before pausing queues. The helper verifies
+Knex's pending migration list and uses short PostgreSQL lock and statement
+timeouts. On an unconfirmed migration the active services keep running.
+Before clearing `pending.json` or retrying, verify that the named
+`gen7-hub-migrate-<generation>-<attempt>` helper has exited and reconcile
+Knex's migration history with the journal. If a migration commits and the
+candidate fails health checks, the dispatcher rolls back the images and keeps
+the compatible schema. A subsequent release recognizes migrations already
+recorded by Knex.
+
 ### Stage the dispatcher update
+
+Merging dispatcher source triggers the workflow, which calls the installed
+dispatcher. Install the reviewed dispatcher on the VM before retrying a release
+that needs its online migration support.
 
 Copy the reviewed `infra/vm/deploy-compose.py` to
 `~/gen7-deploy-compose.reviewed.py` on the VM and compare its SHA-256 with the

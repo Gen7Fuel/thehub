@@ -37,7 +37,9 @@ const {createHash} = require('node:crypto');
 const dir = './pg/migrations';
 const migrations = Object.fromEntries(fs.readdirSync(dir).sort().map(name =>
   [name, createHash('sha256').update(fs.readFileSync(`${dir}/${name}`)).digest('hex')]));
-console.log(JSON.stringify({queues: require('./runtime/queueNames'), migrations}));
+const onlineMigrations = fs.existsSync('./pg/online-migrations.json')
+  ? require('./pg/online-migrations.json') : [];
+console.log(JSON.stringify({queues: require('./runtime/queueNames'), migrations, onlineMigrations}));
 """
 
 
@@ -179,6 +181,19 @@ class ComposeRelease:
         reports = [line for line in output.splitlines() if line.startswith('{')]
         require(reports and json.loads(reports[-1]).get('phase') == expected, f'Queue {action} was not confirmed.')
 
+    def migrate(self, release, migrations):
+        name = f"gen7-hub-migrate-{release['generation']}-{release['attempt']}"
+        require(not self.docker('ps', '--all', '--filter', f'name=^/{name}$', '-q').strip(),
+                'Previous migration helper still exists.')
+        try:
+            self.compose(release, 'run', '--no-deps', '-T', '--rm', '--pull', 'never', '--name', name,
+                         '-e', 'PGOPTIONS=-c lock_timeout=3s -c statement_timeout=15s',
+                         'backend', 'node', 'scripts/pg-migrate.js', '--online', *migrations, timeout=300)
+        except ReleaseError:
+            # A timed-out Compose client may leave a live helper on the daemon.
+            # Keep the journal and leave the active application serving.
+            raise ReleaseError('Online PostgreSQL migration could not be confirmed. Review the migration helper and database history.') from None
+
     def promote(self, previous, request):
         roles = [role for role in self.spec['roles'] if previous['images'][role]['source'] != request['images'][role]['source']]
         services = tuple(service for role in roles for service in self.spec['roles'][role][2])
@@ -195,6 +210,7 @@ class ComposeRelease:
                 require(rendered[service]['image'] == selected['images'][role]['image'], f'Unexpected image for {service}.')
         backend = self.app == 'hub' and 'backend' in roles
         queue_release = previous
+        migrations = []
         if backend:
             require(not (self.state / 'queue-checkpoint').exists(), 'Existing Hub queue checkpoint requires review.')
             require(str(rendered['backend'].get('environment', {}).get('RUN_PG_MIGRATIONS', '')).lower() != 'true',
@@ -210,15 +226,27 @@ class ComposeRelease:
                 # Use the same superset for the checkpoint and its restoration,
                 # even if the application containers roll back to the old image.
                 queue_release = selected
-            require(contracts[0]['migrations'] == contracts[1]['migrations'], 'A database migration requires a coordinated deployment.')
+            old_migrations, new_migrations = (contract['migrations'] for contract in contracts)
+            migrations = sorted(new_migrations.keys() - old_migrations.keys())
+            last_migration = max(old_migrations, default='')
+            require(all(new_migrations.get(name) == digest for name, digest in old_migrations.items())
+                    and all(name > last_migration and name in contracts[1]['onlineMigrations']
+                            for name in migrations),
+                    'A database migration requires a coordinated deployment.')
         pending = self.state / 'pending.json'
-        write_state(pending, {'previous': previous, 'requested': selected})
+        journal = {'previous': previous, 'requested': selected}
+        if migrations:
+            journal['online_migrations'] = {'files': migrations, 'phase': 'applying'}
+            write_state(pending, journal)
+            self.migrate(selected, migrations)
+            journal['online_migrations']['phase'] = 'applied'
+        write_state(pending, journal)
         if backend:
             self.queues(queue_release, request, 'prepare')
         web = tuple(service for service in services if service not in ('worker', 'scheduler'))
         try:
             if backend:
-                self.stop(previous, ('scheduler', 'worker', 'backend'))
+                self.stop(previous, ('scheduler', 'worker'))
             self.start(selected, web)
             if backend:
                 self.start(selected, ('worker',))

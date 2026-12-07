@@ -184,6 +184,8 @@ jobs:
               [
                 "A queue inventory change requires a coordinated deployment.",
                 "A database migration requires a coordinated deployment.",
+                "Previous migration helper still exists.",
+                "Online PostgreSQL migration could not be confirmed. Review the migration helper and database history.",
                 "Candidate failed. The previous images and queue state were restored.",
                 "An unfinished release requires operator review.",
                 "Existing Hub queue checkpoint requires review.",

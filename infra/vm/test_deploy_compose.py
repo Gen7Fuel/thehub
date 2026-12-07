@@ -43,7 +43,10 @@ class Fixture:
         self.restarting = None
         self.resume_fails = False
         self.queue_inventory_changes = None
-        self.migrations_change = False
+        self.migrations = {'001_fixture.js': 'original'}
+        self.online_migrations = []
+        self.migration_fails = False
+        self.migration_times_out = False
 
     def manifest(self, generation, fill):
         return {
@@ -80,7 +83,9 @@ class Fixture:
             new = f'sha256:{"b" * 64}' in ' '.join(args)
             if self.queue_inventory_changes is not None and new:
                 names = self.queue_inventory_changes
-            return json.dumps({'queues': names, 'migrations': {'fixture.js': 'changed' if self.migrations_change and new else 'original'}})
+            return json.dumps({'queues': names,
+                               'migrations': self.migrations if new else {'001_fixture.js': 'original'},
+                               'onlineMigrations': self.online_migrations if new else []})
         assert args[:2] == ['docker', 'compose']
         operation = next(name for name in ('ps', 'config', 'up', 'stop', 'run') if name in args)
         if operation == 'ps':
@@ -91,6 +96,18 @@ class Fixture:
             return json.dumps({'services': {service: {'image': env[key]}
                                for _, key, services in self.roles.values() for service in services}})
         if operation == 'run':
+            if 'scripts/pg-migrate.js' in args:
+                self.calls.append(('migrate', env['BACKEND_IMAGE'], *args[args.index('--online') + 1:]))
+                assert self.running == {service: self.previous['images'][role]['image']
+                                        for role, (_, _, services) in self.roles.items() for service in services}
+                assert not (self.work / 'queue-checkpoint').exists()
+                assert json.loads((self.work / 'pending.json').read_text())['online_migrations']['phase'] == 'applying'
+                if self.migration_fails:
+                    raise release.ReleaseError('Synthetic migration failure')
+                if self.migration_times_out:
+                    self.helpers.add(args[args.index('--name') + 1])
+                    raise release.UncertainCommand('Synthetic migration timeout')
+                return ''
             phase = args[-1]
             self.calls.append(('queue', phase))
             self.queue_images.append(env['BACKEND_IMAGE'])
@@ -150,7 +167,7 @@ class DeployComposeTests(unittest.TestCase):
         fixture = Fixture(self.root, 'hub')
         fixture.deploy(fixture.request('backend'))
         self.assertEqual(fixture.calls[1:], [
-            ('queue', 'prepare'), ('stop', 'scheduler', 'worker', 'backend'), ('up', 'backend'),
+            ('queue', 'prepare'), ('stop', 'scheduler', 'worker'), ('up', 'backend'),
             ('up', 'worker'), ('up', 'scheduler'), ('queue', 'resume'),
         ])
         self.assertFalse((fixture.work / 'pending.json').exists())
@@ -196,7 +213,7 @@ class DeployComposeTests(unittest.TestCase):
         fixture.restarting = 'worker'
         with self.assertRaisesRegex(release.UncertainCommand, 'worker did not reach a stopped state'):
             fixture.deploy(fixture.request('backend'))
-        self.assertEqual(fixture.calls[-1], ('stop', 'scheduler', 'worker', 'backend'))
+        self.assertEqual(fixture.calls[-1], ('stop', 'scheduler', 'worker'))
         self.assertTrue((fixture.work / 'pending.json').exists())
         with self.assertRaisesRegex(release.ReleaseError, 'unfinished release'):
             fixture.deploy(fixture.request('backend'))
@@ -270,12 +287,64 @@ class DeployComposeTests(unittest.TestCase):
         self.assertEqual(json.loads(fixture.active.read_text()), fixture.previous)
         self.assertFalse((fixture.work / 'queue-checkpoint').exists())
 
-    def test_new_database_migration_is_blocked_before_pause(self):
+    def test_migration_changes_requiring_coordination_are_blocked_before_pause(self):
+        cases = (
+            ({'001_fixture.js': 'edited'}, []),
+            ({}, []),
+            ({'001_fixture.js': 'original', '002_fixture.js': 'new'}, []),
+            ({'001_fixture.js': 'original', '000_fixture.js': 'new'}, ['000_fixture.js']),
+        )
+        for migrations, approved in cases:
+            with self.subTest(migrations=migrations), TemporaryDirectory() as directory:
+                fixture = Fixture(Path(directory), 'hub')
+                fixture.migrations = migrations
+                fixture.online_migrations = approved
+                with self.assertRaisesRegex(release.ReleaseError, 'database migration'):
+                    fixture.deploy(fixture.request('backend'))
+                self.assertTrue(all(call[0] == 'pull' for call in fixture.calls))
+                self.assertFalse((fixture.work / 'pending.json').exists())
+
+    def test_online_migration_precedes_queue_cutover(self):
         fixture = Fixture(self.root, 'hub')
-        fixture.migrations_change = True
-        with self.assertRaisesRegex(release.ReleaseError, 'database migration'):
+        fixture.migrations['002_fixture.js'] = 'new'
+        fixture.online_migrations = ['002_fixture.js']
+        request = fixture.request('backend')
+        self.assertEqual(fixture.deploy(request), 'GEN7_DEPLOY_OK hub 2 1')
+        self.assertEqual(fixture.calls[1:4], [
+            ('migrate', request['images']['backend']['image'], '002_fixture.js'),
+            ('queue', 'prepare'), ('stop', 'scheduler', 'worker'),
+        ])
+        self.assertFalse((fixture.work / 'pending.json').exists())
+
+    def test_online_migration_failure_leaves_services_running_and_blocks_retry(self):
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out), TemporaryDirectory() as directory:
+                fixture = Fixture(Path(directory), 'hub')
+                running = dict(fixture.running)
+                fixture.migrations['002_fixture.js'] = 'new'
+                fixture.online_migrations = ['002_fixture.js']
+                fixture.migration_fails = not timed_out
+                fixture.migration_times_out = timed_out
+                request = fixture.request('backend')
+                with self.assertRaisesRegex(release.ReleaseError, 'migration could not be confirmed'):
+                    fixture.deploy(request)
+                self.assertEqual(fixture.running, running)
+                self.assertEqual(fixture.helpers, {'gen7-hub-migrate-2-1'} if timed_out else set())
+                self.assertFalse((fixture.work / 'queue-checkpoint').exists())
+                with self.assertRaisesRegex(release.ReleaseError, 'unfinished release'):
+                    fixture.deploy(request)
+
+    def test_candidate_health_failure_restores_images_after_online_migration(self):
+        fixture = Fixture(self.root, 'hub')
+        running = dict(fixture.running)
+        fixture.migrations['002_fixture.js'] = 'new'
+        fixture.online_migrations = ['002_fixture.js']
+        fixture.fail_at = 'backend'
+        with self.assertRaisesRegex(release.ReleaseError, 'previous images and queue state were restored'):
             fixture.deploy(fixture.request('backend'))
-        self.assertTrue(all(call[0] == 'pull' for call in fixture.calls))
+        self.assertEqual(fixture.running, running)
+        self.assertEqual(json.loads(fixture.active.read_text()), fixture.previous)
+        self.assertFalse((fixture.work / 'pending.json').exists())
 
 
 if __name__ == '__main__':
