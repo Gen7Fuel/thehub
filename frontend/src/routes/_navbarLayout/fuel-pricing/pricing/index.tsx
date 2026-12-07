@@ -1533,6 +1533,7 @@
 
 // import { useState, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { ManagePricingGradesButton } from "@/components/custom/ManagePricingGradesButton";
 import { useSite } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
 import { useFuelPricingContext } from "@/context/FuelPricingContext";
@@ -2284,8 +2285,13 @@ function FuelPricingPanel() {
                 )}
               </div>
             )}
+            {user?.access?.fuelPricing?.manageFuelGrade && <ManagePricingGradesButton />}
           </div>
         </div>
+      )}
+
+      {!globalLoadingState && (!canUpdateFuelPricing || !dbLocation) && user?.access?.fuelPricing?.manageFuelGrade && (
+        <ManagePricingGradesButton />
       )}
 
       {/* STEP A: SCHEDULING CONFIGURATION DIALOG */}

@@ -106,7 +106,8 @@ Auth context is at `frontend/src/context/AuthContext` — use `useAuth()` to get
 
 - When adding a Hub BullMQ queue, register its exact name in `backend/runtime/queueNames.js` and wire its consumer into the worker runtime.
 - Add new names once and preserve the relative order of existing entries. The normal Azure workflow supports additive queue changes and preserves each queue's pause state during rollout.
-- Removing, renaming, or reordering existing queues requires a coordinated Azure rollout. Database migration changes also require a coordinated release.
+- Removing, renaming, or reordering existing queues requires a coordinated Azure rollout.
+- Follow the [PostgreSQL migration guide](backend/pg/README.md) to qualify a new migration for automatic rollout or determine when it needs a coordinated release.
 - Follow the [Azure release runbook](infra/vm/AZURE_RELEASE.md) for deployment checks and recovery. For queues used by scheduled or manual cron jobs, also follow the [cron registration and run logging guide](backend/runtime/CRON_JOBS.md).
 
 ### CDN Service

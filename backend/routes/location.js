@@ -170,6 +170,9 @@ router.post('/:id/assign-users', async (req, res) => {
 router.put("/:id", async (req, res) => {
   const { id } = req.params;
   const updateData = req.body;
+  if (Object.keys(updateData ?? {}).some(key => key === 'availableGradeIds' || key.startsWith('availableGradeIds.'))) {
+    return res.status(400).json({ message: 'Manage pricing grade assignments through Fuel Pricing.' });
+  }
 
   try {
     const beforeLocation = await Location.findById(id);

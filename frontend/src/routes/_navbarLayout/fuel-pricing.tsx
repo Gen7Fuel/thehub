@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useChildMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
 import { useSite } from "@/context/SiteContext";
@@ -116,6 +116,9 @@ const marketPriceDefinitions = [
 ];
 
 function FuelPricingDashboard() {
+  const managingGrades = useChildMatches({
+    select: matches => matches.some(match => match.routeId === "/_navbarLayout/fuel-pricing/manageGrades"),
+  });
   const [selectedCso, setSelectedCso] = useState<string>("");
   const [selectedGrade, setSelectedGrade] = useState<string>("REG");
 
@@ -123,6 +126,7 @@ function FuelPricingDashboard() {
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["fuel-pricing-matrix"],
+    enabled: !managingGrades,
     queryFn: async () => {
       const localSystemDate = new Date();
       const yyyy = localSystemDate.getFullYear();
@@ -158,6 +162,15 @@ function FuelPricingDashboard() {
   );
   const activeGradesAtStation = Object.keys(currentStationData);
   const currentGradeData = currentStationData[selectedGrade];
+  const pricingContext = { selectedCso, recommendedPrices };
+
+  if (managingGrades) {
+    return (
+      <FuelPricingContext.Provider value={pricingContext}>
+        <Outlet />
+      </FuelPricingContext.Provider>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -458,7 +471,7 @@ function FuelPricingDashboard() {
     //     style={{ gridTemplateColumns: "minmax(0, 1fr) 380px" }}
     //   >
     //     <div className="min-w-0 p-6 border-r border-slate-200 flex flex-col space-y-5 overflow-hidden">
-    <FuelPricingContext.Provider value={{ selectedCso, recommendedPrices }}>
+    <FuelPricingContext.Provider value={pricingContext}>
       <div
         className="grid h-full w-full bg-[#f8fafc] overflow-hidden"
         /* Adjusted from 380px to 440px for better tablet usability */

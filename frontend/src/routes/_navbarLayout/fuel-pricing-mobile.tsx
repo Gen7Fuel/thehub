@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { ManagePricingGradesButton } from "@/components/custom/ManagePricingGradesButton";
 import { useSite } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
 // import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -332,8 +333,13 @@ function FuelPricingMobilePanel() {
                 )}
               </div>
             )}
+            {user?.access?.fuelPricing?.manageFuelGrade && <ManagePricingGradesButton mobile />}
           </div>
         </div>
+      )}
+
+      {!globalLoadingState && (!canUpdateFuelPricing || !dbLocation) && user?.access?.fuelPricing?.manageFuelGrade && (
+        <ManagePricingGradesButton mobile />
       )}
 
       <div>
