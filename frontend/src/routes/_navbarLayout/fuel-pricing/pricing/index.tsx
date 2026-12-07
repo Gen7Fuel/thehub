@@ -2127,7 +2127,7 @@ function FuelPricingPanel() {
                     <div className="flex items-center justify-between gap-3 w-full text-slate-700">
                       {/* Consistent-sized badge logic with expanded width for long grade names */}
                       <span
-                        className={`text-[10px] font-black py-0.5 rounded tracking-wide uppercase shrink-0 w-20 inline-flex items-center justify-center ${getFormGradeTheme(grade.lookup)}`}
+                        className={`text-[10px] font-black py-0.5 rounded tracking-wide uppercase whitespace-nowrap shrink-0 inline-flex items-center justify-center ${grade.id === "GAS-DYED" ? "w-24" : "w-20"} ${getFormGradeTheme(grade.lookup)}`}
                       >
                         {grade.label}
                       </span>

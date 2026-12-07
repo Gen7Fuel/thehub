@@ -192,7 +192,7 @@ function FuelPricingMobilePanel() {
                   <CardContent className="py-2 px-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 w-full text-slate-700">
                       <span
-                        className={`text-[10px] font-black py-0.5 rounded tracking-wide uppercase shrink-0 w-24 inline-flex items-center justify-center ${getFormGradeTheme(
+                        className={`text-[10px] font-black py-0.5 rounded tracking-wide uppercase whitespace-nowrap shrink-0 w-24 inline-flex items-center justify-center ${getFormGradeTheme(
                           grade.lookup,
                         )}`}
                       >

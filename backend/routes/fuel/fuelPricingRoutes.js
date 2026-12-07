@@ -481,6 +481,7 @@ router.get("/prices-ticker", async (req, res) => {
 
     // 1. Fetch all current active records from PostgreSQL first
     const currentPrices = await db("fuel_current_price")
+      .whereNotNull("price")
       .orderBy("site")
       .orderBy("grade");
 
@@ -1439,16 +1440,19 @@ router.post("/upsert-retail", async (req, res) => {
           const targetPriceRaw = prices[frontendCode];
 
           if (targetPriceRaw !== undefined && targetPriceRaw !== null) {
+            const scheduledValues = {
+              is_scheduled: true,
+              scheduled_date_time: dbTimestamp,
+              scheduled_price: parseFloat(targetPriceRaw),
+            };
             await trx("fuel_current_price")
-              .where({
+              .insert({
                 site: locationId,
                 grade: correspondingDbGradeName,
+                ...scheduledValues,
               })
-              .update({
-                is_scheduled: true,
-                scheduled_date_time: dbTimestamp,
-                scheduled_price: parseFloat(targetPriceRaw),
-              });
+              .onConflict(["site", "grade"])
+              .merge(scheduledValues);
           }
         }
       });
