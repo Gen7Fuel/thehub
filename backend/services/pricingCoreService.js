@@ -24,6 +24,7 @@ export const GRADE_MAP = {
   PNL: "Premium",
   DSL: "Diesel",
   DYED: "Dyed Diesel",
+  "GAS-DYED": "Dyed Premium",
 };
 
 export async function executeRetailPriceUpdate({

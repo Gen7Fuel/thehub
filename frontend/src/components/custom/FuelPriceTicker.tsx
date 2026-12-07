@@ -20,15 +20,17 @@ const DISPLAY_LABELS: Record<string, string> = {
   MID: "Mid Grade",
   PNL: "Premium",
   DSL: "Diesel",
-  DYED: "Dyed Diesel"
+  DYED: "Dyed Diesel",
+  "GAS-DYED": "Dyed Premium",
 };
 
 // Strict system-wide sequencing indices 
-const GRADE_SEQUENCE_ORDER = ["REG", "MID", "PNL", "DSL", "DYED"];
+const GRADE_SEQUENCE_ORDER = ["REG", "MID", "PNL", "DSL", "DYED", "GAS-DYED"];
 
 // Helper to reliably sanitize database values for sequencing
 const getNormalizedGradeKey = (gradeStr: string): string => {
   const upper = gradeStr.toUpperCase();
+  if (upper === "GAS-DYED" || upper === "DYED PREMIUM") return "GAS-DYED";
   if (upper.includes("REG")) return "REG";
   if (upper.includes("MID")) return "MID";
   if (upper.includes("PNL") || upper.includes("PREM")) return "PNL";
@@ -43,6 +45,7 @@ const getGradeIndicatorBorder = (gradeKey: string) => {
     case "PNL": return "border-l-2 border-red-500";
     case "DSL": return "border-l-2 border-amber-400";
     case "DYED": return "border-l-2 border-red-800";
+    case "GAS-DYED": return "border-l-2 border-[#c6395c]";
     default: return "border-l-2 border-slate-400";
   }
 };

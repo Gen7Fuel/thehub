@@ -12,6 +12,7 @@ export const SORTED_DISPLAY_GRADES = [
   { id: "PNL", label: "Premium", lookup: "Premium" },
   { id: "DSL", label: "Diesel", lookup: "Diesel" },
   { id: "DYED", label: "Dyed Diesel", lookup: "Dyed Diesel" },
+  { id: "GAS-DYED", label: "Dyed Premium", lookup: "Dyed Premium" },
 ];
 
 export const getFormGradeTheme = (grade: string) => {
@@ -26,6 +27,8 @@ export const getFormGradeTheme = (grade: string) => {
       return "bg-amber-400 text-slate-900";
     case "Dyed Diesel":
       return "bg-red-800 text-white";
+    case "Dyed Premium":
+      return "bg-[#c6395c] text-white";
     default:
       return "bg-slate-600 text-white";
   }
