@@ -18,18 +18,18 @@ export const EDI_VENDORS_CONFIG: Record<
   { name: string; excludedSites: string[] }
 > = {
   // EDI enabled for ALL stores (no exclusions)
-  "96239": { name: "Quota Core-Mark", excludedSites: [] },
-  "721": { name: "Core-Mark", excludedSites: [] },
-  "10547": { name: "Saputo", excludedSites: [] },
+  "96239": { name: "Quota Core-Mark", excludedSites: ["Campbell River"] },
+  "721": { name: "Core-Mark", excludedSites: ["Campbell River"] },
+  "10547": { name: "Saputo", excludedSites: ["Campbell River"] },
 
   // EDI enabled for ALL stores EXCEPT these 4 (they can manually upload)
   "64990": {
     name: "COCA-COLA BOTTLING LTD",
-    excludedSites: ["Oliver", "Osoyoos", "Wavers West", "Wavers East", "Sioux Valley"],
+    excludedSites: ["Oliver", "Osoyoos", "Wavers West", "Wavers East", "Sioux Valley", "Campbell River"],
   },
   "97290": {
     name: "Coke Canada Bottling",
-    excludedSites: ["Oliver", "Osoyoos", "Wavers West", "Wavers East", "Sioux Valley"],
+    excludedSites: ["Oliver", "Osoyoos", "Wavers West", "Wavers East", "Sioux Valley", "Campbell River"],
   },
 };
 
