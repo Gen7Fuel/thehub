@@ -72,27 +72,25 @@ function ChecklistResponseCard({
   const [resolutionCommentOpen, setResolutionCommentOpen] = useState(false)
   const [resolutionComment, setResolutionComment] = useState('')
 
-  async function uploadPhotos(event: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files || [])
+  async function uploadPhoto(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
     event.target.value = ''
-    if (!files.length) return
-    if (photos.length + files.length > 10) {
+    if (!file || checked || uploading || saving) return
+    if (photos.length >= 10) {
       toast.error('A checklist can contain at most 10 images.')
       return
     }
 
     setUploading(true)
     try {
-      const uploaded = await Promise.all(files.map(async (file) => {
-        const form = new FormData()
-        form.append('file', file)
-        return (await cdnService.uploadAuditPhoto(form)).filename
-      }))
-      setPhotos((current) => [...current, ...uploaded])
-      toast.success(uploaded.length === 1 ? 'Image uploaded.' : `${uploaded.length} images uploaded.`)
+      const form = new FormData()
+      form.append('file', file)
+      const { filename } = await cdnService.uploadAuditPhoto(form)
+      setPhotos((current) => [...current, filename])
+      toast.success('Image uploaded.')
     } catch (error) {
       console.error(error)
-      toast.error('One or more images could not be uploaded. Please try again.')
+      toast.error('The image could not be uploaded. Please try again.')
     } finally {
       setUploading(false)
     }
@@ -205,7 +203,7 @@ function ChecklistResponseCard({
 
         <div className="flex flex-wrap gap-2">
           <label>
-            <input type="file" accept="image/*" multiple className="hidden" onChange={uploadPhotos} disabled={checked || uploading || saving || photos.length >= 10} />
+            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={uploadPhoto} disabled={checked || uploading || saving || photos.length >= 10} />
             <Button type="button" variant="outline" size="sm" asChild disabled={checked || uploading || saving || photos.length >= 10}>
               <span>{uploading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <ImagePlus className="mr-1.5 h-4 w-4" />}{uploading ? 'Uploading' : 'Add images'}</span>
             </Button>
