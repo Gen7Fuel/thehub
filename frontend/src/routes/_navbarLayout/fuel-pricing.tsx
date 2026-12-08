@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { createFileRoute, Outlet, useChildMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
+import type { DashboardPricingGrade } from "@/api/fuel-pricing/fuel-pricing.types";
 import { useSite } from "@/context/SiteContext";
 import FuelPricingContext from "@/context/FuelPricingContext";
 import { Card, CardContent } from "@/components/ui/card";
@@ -27,14 +28,6 @@ import {
 export const Route = createFileRoute("/_navbarLayout/fuel-pricing")({
   component: FuelPricingDashboard,
 });
-
-const GRADES = [
-  { id: "REG", label: "Regular", lookup: "Regular" },
-  { id: "DSL", label: "Diesel", lookup: "Diesel" },
-  { id: "PNL", label: "Premium", lookup: "Premium" },
-  { id: "DYED", label: "Dyed Diesel", lookup: "Dyed Diesel" },
-  { id: "GAS-DYED", label: "Dyed Premium", lookup: "Dyed Premium" },
-];
 
 export const getGradeTheme = (grade: string) => {
   switch (grade) {
@@ -120,7 +113,7 @@ function FuelPricingDashboard() {
     select: matches => matches.some(match => match.routeId === "/_navbarLayout/fuel-pricing/manageGrades"),
   });
   const [selectedCso, setSelectedCso] = useState<string>("");
-  const [selectedGrade, setSelectedGrade] = useState<string>("REG");
+  const [selectedGradeId, setSelectedGradeId] = useState("");
 
   const { setSelectedSite } = useSite();
 
@@ -143,6 +136,7 @@ function FuelPricingDashboard() {
   //   (station: any) => station.stationName !== "Test Lab",
   // );
   const pricingData = data?.pricingData || {};
+  const dashboardGrades: DashboardPricingGrade[] = data?.dashboardGrades ?? [];
 
   // 3. Keep site context perfectly synchronized on initial render
   useEffect(() => {
@@ -160,8 +154,11 @@ function FuelPricingDashboard() {
     },
     {},
   );
-  const activeGradesAtStation = Object.keys(currentStationData);
-  const currentGradeData = currentStationData[selectedGrade];
+  const availableGrades = dashboardGrades.filter(
+    (grade) => currentStationData[grade.marketGradeCode] !== undefined,
+  );
+  const selectedGrade = availableGrades.find((grade) => grade.gradeId === selectedGradeId) ?? availableGrades[0];
+  const currentGradeData = selectedGrade ? currentStationData[selectedGrade.marketGradeCode] : undefined;
   const pricingContext = { selectedCso, recommendedPrices };
 
   if (managingGrades) {
@@ -480,20 +477,22 @@ function FuelPricingDashboard() {
         <div className="min-w-0 p-6 border-r border-slate-200 flex flex-col space-y-5 overflow-hidden">
           {/* TOP: HORIZONTAL GRADE SELECTOR ROW */}
           <div className="grid grid-cols-2 gap-4 w-full sm:grid-cols-3 xl:grid-cols-5">
-            {GRADES.map((grade) => {
-              const isAvailable = activeGradesAtStation.includes(grade.id);
-              const isSelected = selectedGrade === grade.id;
-              const theme = getGradeTheme(grade.lookup);
+            {dashboardGrades.map((grade) => {
+              const isAvailable = currentStationData[grade.marketGradeCode] !== undefined;
+              const isSelected = selectedGrade?.gradeId === grade.gradeId;
+              const theme = getGradeTheme(grade.name);
               const IconComponent = theme.icon;
 
               return (
                 <button
-                  key={grade.id}
-                  onClick={() => isAvailable && setSelectedGrade(grade.id)}
+                  key={grade.gradeId}
+                  onClick={() => setSelectedGradeId(grade.gradeId)}
                   disabled={!isAvailable}
+                  aria-pressed={isSelected}
+                  style={isSelected ? { backgroundColor: grade.color } : undefined}
                   className={`p-4 rounded-xl border text-left transition-all duration-200 flex items-start justify-between relative overflow-hidden ${
                     isSelected
-                      ? `${theme.color} text-white border-transparent shadow-md transform scale-[1.01]`
+                      ? "text-white border-transparent shadow-md transform scale-[1.01]"
                       : isAvailable
                         ? "bg-white border-slate-200 hover:border-slate-300 text-slate-700"
                         : "bg-slate-100 border-slate-200 opacity-40 cursor-not-allowed text-slate-400"
@@ -506,7 +505,7 @@ function FuelPricingDashboard() {
                       Grade Configuration
                     </div>
                     <div className="text-xl font-black mt-0.5">
-                      {grade.label}
+                      {grade.name}
                     </div>
                     <div
                       className={`text-[10px] mt-2 font-semibold tracking-wide ${isSelected ? "text-white/90" : theme.label}`}
@@ -539,12 +538,11 @@ function FuelPricingDashboard() {
                       setSelectedSite(station.site ?? station.stationName); // 4. Update global site context when clicked
                       const targetStationData =
                         pricingData[station.csoCode] || {};
-                      const available = Object.keys(targetStationData);
-                      if (
-                        available.length > 0 &&
-                        !available.includes(selectedGrade)
-                      ) {
-                        setSelectedGrade(available[0]);
+                      if (!selectedGrade || targetStationData[selectedGrade.marketGradeCode] === undefined) {
+                        const firstAvailable = dashboardGrades.find(
+                          (grade) => targetStationData[grade.marketGradeCode] !== undefined,
+                        );
+                        setSelectedGradeId(firstAvailable?.gradeId ?? "");
                       }
                     }}
                     className={`p-2.5 rounded-xl border text-left transition-all duration-150 flex flex-col space-y-1 relative group ${
@@ -579,9 +577,9 @@ function FuelPricingDashboard() {
                       Grade Context Warning
                     </p>
                     <p className="text-[11px] max-w-md text-amber-700 leading-relaxed">
-                      Kindly change the grade to view data. This specific fuel
-                      grade configuration is not available for this individual
-                      station interface.
+                      {dashboardGrades.length === 0
+                        ? "No active grades are configured for the pricing dashboard."
+                        : "No dashboard grade has pricing data for this station."}
                     </p>
                   </CardContent>
                 </Card>
@@ -619,7 +617,7 @@ function FuelPricingDashboard() {
                       current={currentGradeData.metrics.recPrice}
                       yesterday={currentGradeData.metrics.recPrice}
                       isSuggested
-                      selectedGrade={selectedGrade}
+                      gradeColor={selectedGrade?.color}
                       lowMarketPrice={currentGradeData.metrics.low}
                       landedCost={currentGradeData.metrics.landedCost}
                       priceExplanation={
@@ -653,7 +651,7 @@ function FuelPricingDashboard() {
                       today={currentGradeData.metrics.recPrice}
                       isSuggested
                       isTomorrow
-                      selectedGrade={selectedGrade}
+                      gradeColor={selectedGrade?.color}
                       lowMarketPrice={currentGradeData.metrics.low}
                       landedCost={
                         currentGradeData.metrics.tomorrowLandedCost ||
@@ -756,7 +754,7 @@ function MetricCard({
   isSuggested,
   // lowMarketPrice,
   landedCost,
-  selectedGrade,
+  gradeColor,
   variant,
   tooltipContent,
   priceExplanation,
@@ -770,7 +768,7 @@ function MetricCard({
   lowMarketPrice?: number;
   landedCost?: number;
   rackPrice?: number;
-  selectedGrade?: string;
+  gradeColor?: string;
   variant?: "landed" | "rack" | "market";
   tooltipContent?: TooltipItem[];
   priceExplanation?: string;
@@ -832,10 +830,6 @@ function MetricCard({
         ? ((recPriceVal - landedCostVal) / landedCostVal) * 100
         : 0;
 
-    const gradeLookup =
-      GRADES.find((g) => g.id === selectedGrade)?.lookup || "Regular";
-    const gradeTheme = getGradeTheme(gradeLookup);
-
     const dynamicSuggestedTooltip = [
       {
         label: "Price Explanation",
@@ -864,9 +858,11 @@ function MetricCard({
         min-h-[92px]
         h-[110px]
         overflow-visible
-        ${gradeTheme.border}
-        ${gradeTheme.light}
       `}
+        style={gradeColor ? {
+          borderColor: gradeColor,
+          backgroundColor: `color-mix(in srgb, ${gradeColor} 7%, white)`,
+        } : undefined}
       >
         <CardContent className="h-full pt-2.5 pb-2.5 px-3 flex flex-col justify-between bg-transparent space-y-0 overflow-visible">
           <div className="flex items-center justify-between w-full overflow-visible">

@@ -31,3 +31,9 @@ export interface FuelPricingMutationResponse {
   isScheduled?: boolean
   updatesApplied?: number
 }
+export interface DashboardPricingGrade {
+  gradeId: string
+  marketGradeCode: string
+  name: string
+  color: string
+}

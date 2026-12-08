@@ -301,9 +301,22 @@ const GVM_GRADE_MAP = {
 // });
 router.get("/", async (req, res) => {
   try {
-    const stores = await Location.find({ type: "store" }).lean();
+    const [stores, gradeRows] = await Promise.all([
+      Location.find({ type: "store" }).lean(),
+      getPg()("fuel_pricing_grades")
+        .where({ active: true, dashboard_visibility: true })
+        .select("grade_id", "legacy_code", "name", "color")
+        .orderBy(["sort_order", "name", "grade_id"]),
+    ]);
+    const dashboardGrades = gradeRows.map(({ grade_id, legacy_code, name, color }) => ({
+      gradeId: grade_id,
+      // The SQL Server pricing feed still identifies existing grades by product code.
+      marketGradeCode: legacy_code ?? grade_id,
+      name,
+      color,
+    }));
     if (!stores.length) {
-      return res.status(200).json({ stations: [], pricingData: {} });
+      return res.status(200).json({ stations: [], pricingData: {}, dashboardGrades });
     }
 
     let dateSK = req.query.date;
@@ -466,6 +479,7 @@ router.get("/", async (req, res) => {
         address: s.address,
       })),
       pricingData: pricingMap,
+      dashboardGrades,
     });
   } catch (error) {
     console.error("Error processing fuel pricing metrics:", error);
