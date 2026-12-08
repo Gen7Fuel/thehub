@@ -21,6 +21,7 @@ import {
   Car,
   Zap,
   Truck,
+  Ship,
   Fuel,
   HelpCircle,
 } from "lucide-react";
@@ -29,66 +30,96 @@ export const Route = createFileRoute("/_navbarLayout/fuel-pricing")({
   component: FuelPricingDashboard,
 });
 
-export const getGradeTheme = (grade: string) => {
-  switch (grade) {
-    case "Regular":
-      return {
-        color: "bg-green-500",
-        label: "text-green-700",
-        border: "border-green-500",
-        icon: Car,
-        light: "bg-green-50/50",
-      };
-    case "Mid Grade":
-      return {
-        color: "bg-gradient-to-r from-green-500 to-red-500",
-        label: "text-emerald-800",
-        border: "border-emerald-500",
-        icon: Car,
-        light: "bg-emerald-50/30",
-      };
-    case "Premium":
-      return {
-        color: "bg-red-500",
-        label: "text-red-700",
-        border: "border-red-500",
-        icon: Zap,
-        light: "bg-red-50/50",
-      };
-    case "Diesel":
-      return {
-        color: "bg-amber-400",
-        label: "text-amber-700",
-        border: "border-amber-400",
-        icon: Truck,
-        light: "bg-amber-50/50",
-      };
-    case "Dyed Premium":
-      return {
-        color: "bg-[#c6395c]",
-        label: "text-[#c6395c]",
-        border: "border-[#c6395c]",
-        icon: Truck,
-        light: "bg-[#c6395c]/10",
-      };
-    case "Dyed Diesel":
-      return {
-        color: "bg-red-800",
-        label: "text-red-950",
-        border: "border-red-800",
-        icon: Truck,
-        light: "bg-red-50/30",
-      };
+// export const getGradeTheme = (grade: string) => {
+//   switch (grade) {
+//     case "Regular":
+//       return {
+//         color: "bg-green-500",
+//         label: "text-green-700",
+//         border: "border-green-500",
+//         icon: Car,
+//         light: "bg-green-50/50",
+//       };
+//     case "Mid Grade":
+//       return {
+//         color: "bg-gradient-to-r from-green-500 to-red-500",
+//         label: "text-emerald-800",
+//         border: "border-emerald-500",
+//         icon: Car,
+//         light: "bg-emerald-50/30",
+//       };
+//     case "Premium":
+//       return {
+//         color: "bg-red-500",
+//         label: "text-red-700",
+//         border: "border-red-500",
+//         icon: Zap,
+//         light: "bg-red-50/50",
+//       };
+//     case "Diesel":
+//       return {
+//         color: "bg-amber-400",
+//         label: "text-amber-700",
+//         border: "border-amber-400",
+//         icon: Truck,
+//         light: "bg-amber-50/50",
+//       };
+//     case "Dyed Premium":
+//       return {
+//         color: "bg-[#c6395c]",
+//         label: "text-[#c6395c]",
+//         border: "border-[#c6395c]",
+//         icon: Truck,
+//         light: "bg-[#c6395c]/10",
+//       };
+//     case "Dyed Diesel":
+//       return {
+//         color: "bg-red-800",
+//         label: "text-red-950",
+//         border: "border-red-800",
+//         icon: Truck,
+//         light: "bg-red-50/30",
+//       };
+//     default:
+//       return {
+//         color: "bg-slate-600",
+//         label: "text-slate-700",
+//         border: "border-slate-600",
+//         icon: Car,
+//         light: "bg-slate-50",
+//       };
+//   }
+// };
+
+function getDashboardGradeIcon(marketGradeCode: string) {
+  switch (marketGradeCode) {
+    case "PNL":
+      return Zap;
+    case "DSL":
+    case "DYED":
+      return Truck;
+    case "GAS-DYED":
+      return Ship;
     default:
-      return {
-        color: "bg-slate-600",
-        label: "text-slate-700",
-        border: "border-slate-600",
-        icon: Car,
-        light: "bg-slate-50",
-      };
+      return Car;
   }
-};
+}
+
+function resolveGradeShades(color: string) {
+  const rgb = Number.parseInt(color.slice(1), 16);
+  const [red, green, blue] = [rgb >> 16, (rgb >> 8) & 255, rgb & 255].map((channel) => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+
+  return {
+    light: `color-mix(in srgb, ${color} 7%, white)`,
+    selectedInk: luminance > 0.179 ? "#000" : "#fff",
+    border: `color-mix(in srgb, ${color} 34%, white)`,
+    ink: `color-mix(in srgb, ${color} 30%, #0f172a)`,
+  };
+}
 
 // const suggestedPriceDefinitions = [
 //   { label: "MBP Margin", description: "Target base margin applied directly over the landed costs to get the Suggested Price." },
@@ -480,8 +511,8 @@ function FuelPricingDashboard() {
             {dashboardGrades.map((grade) => {
               const isAvailable = currentStationData[grade.marketGradeCode] !== undefined;
               const isSelected = selectedGrade?.gradeId === grade.gradeId;
-              const theme = getGradeTheme(grade.name);
-              const IconComponent = theme.icon;
+              const shades = resolveGradeShades(grade.color);
+              const IconComponent = getDashboardGradeIcon(grade.marketGradeCode);
 
               return (
                 <button
@@ -489,18 +520,22 @@ function FuelPricingDashboard() {
                   onClick={() => setSelectedGradeId(grade.gradeId)}
                   disabled={!isAvailable}
                   aria-pressed={isSelected}
-                  style={isSelected ? { backgroundColor: grade.color } : undefined}
+                  style={isAvailable ? {
+                    backgroundColor: isSelected ? grade.color : shades.light,
+                    borderColor: isSelected ? grade.color : shades.border,
+                    color: isSelected ? shades.selectedInk : shades.ink,
+                  } : undefined}
                   className={`p-4 rounded-xl border text-left transition-all duration-200 flex items-start justify-between relative overflow-hidden ${
                     isSelected
-                      ? "text-white border-transparent shadow-md transform scale-[1.01]"
+                      ? "shadow-md transform scale-[1.01]"
                       : isAvailable
-                        ? "bg-white border-slate-200 hover:border-slate-300 text-slate-700"
+                        ? "hover:shadow-sm"
                         : "bg-slate-100 border-slate-200 opacity-40 cursor-not-allowed text-slate-400"
                   }`}
                 >
                   <div className="z-10">
                     <div
-                      className={`text-[10px] font-bold uppercase tracking-wider ${isSelected ? "text-white/80" : "text-slate-400"}`}
+                      className="text-[10px] font-bold uppercase tracking-wider opacity-75"
                     >
                       Grade Configuration
                     </div>
@@ -508,13 +543,13 @@ function FuelPricingDashboard() {
                       {grade.name}
                     </div>
                     <div
-                      className={`text-[10px] mt-2 font-semibold tracking-wide ${isSelected ? "text-white/90" : theme.label}`}
+                      className="text-[10px] mt-2 font-semibold tracking-wide"
                     >
                       {isAvailable ? "● Grade Available" : "✕ Not Available"}
                     </div>
                   </div>
                   <IconComponent
-                    className={`w-8 h-8 shrink-0 mt-1 opacity-25 ${isSelected ? "text-white" : theme.label}`}
+                    className="w-8 h-8 shrink-0 mt-1 opacity-40"
                   />
                 </button>
               );
@@ -861,7 +896,7 @@ function MetricCard({
       `}
         style={gradeColor ? {
           borderColor: gradeColor,
-          backgroundColor: `color-mix(in srgb, ${gradeColor} 7%, white)`,
+          backgroundColor: resolveGradeShades(gradeColor).light,
         } : undefined}
       >
         <CardContent className="h-full pt-2.5 pb-2.5 px-3 flex flex-col justify-between bg-transparent space-y-0 overflow-visible">

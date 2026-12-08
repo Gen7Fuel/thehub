@@ -5,6 +5,7 @@ const { getPg } = require('../../config/pg');
 const { hasEffectiveAccess } = require('../../middleware/authMiddleware');
 const { logChange } = require('../../middleware/changeLogger');
 const { getPermissionMap } = require('../../utils/permissionStore');
+const { lockCatalogOrder } = require('../../services/retailPriceGrades');
 
 const router = express.Router();
 const table = 'fuel_pricing_grades';
@@ -49,10 +50,6 @@ function parseGradeFields(fields) {
         if (typeof value !== 'boolean') return null;
         values[key === 'active' ? 'active' : 'dashboard_visibility'] = value;
         break;
-      case 'sortOrder':
-        if (!Number.isInteger(value) || value < 0 || value > 2147483647) return null;
-        values.sort_order = value;
-        break;
       default:
         return null;
     }
@@ -63,6 +60,7 @@ function parseGradeFields(fields) {
 function toGrade(row) {
   return {
     gradeId: row.grade_id,
+    marketGradeCode: row.legacy_code,
     name: row.name,
     shortName: row.short_name,
     color: row.color,
@@ -109,6 +107,44 @@ router.get('/', requireAnyPermission(managementPermission, 'fuelPricing.setFuelP
   try {
     const rows = await getPg()(table).orderBy(['sort_order', 'name', 'grade_id']);
     res.json(rows.map(toGrade));
+  } catch (error) {
+    handleError(res, error);
+  }
+});
+
+router.put('/order', manageGrades, async (req, res) => {
+  const { gradeIds } = req.body ?? {};
+  if (!Array.isArray(gradeIds) || !gradeIds.length || !gradeIds.every(validGradeId) ||
+      new Set(gradeIds).size !== gradeIds.length) {
+    return res.status(400).json({ message: 'Send the complete grade order with each grade listed once.' });
+  }
+
+  try {
+    const result = await getPg().transaction(async (trx) => {
+      await lockCatalogOrder(trx);
+      const before = await trx(table).orderBy(['sort_order', 'name', 'grade_id']);
+      const existingIds = new Set(before.map(row => row.grade_id));
+      if (gradeIds.length !== before.length || !gradeIds.every(id => existingIds.has(id))) return null;
+      await trx.raw(`
+        UPDATE fuel_pricing_grades AS grade
+        SET sort_order = ordered.position, updated_at = now()
+        FROM unnest(?::varchar[]) WITH ORDINALITY AS ordered(grade_id, position)
+        WHERE grade.grade_id = ordered.grade_id AND grade.sort_order <> ordered.position
+      `, [gradeIds]);
+      const after = await trx(table).orderBy('sort_order');
+      return { before, after };
+    });
+    if (!result) return res.status(409).json({ message: 'The grade list changed. Refresh it and try again.' });
+
+    const toOrder = (rows) => Object.fromEntries(rows.map(row => [row.grade_id, row.sort_order]));
+    await logChange(req, {
+      action: 'update', resourceType: 'fuel-pricing-grade', resourceStore: 'postgresql',
+      resourceIds: gradeIds, resourceLabel: 'Fuel pricing grade order',
+      before: { sortOrder: toOrder(result.before) }, after: { sortOrder: toOrder(result.after) },
+      success: true, statusCode: 200, source: 'fuel-pricing-grades',
+      method: req.method, path: req.originalUrl,
+    });
+    res.json(result.after.map(toGrade));
   } catch (error) {
     handleError(res, error);
   }
@@ -169,7 +205,12 @@ router.post('/', manageGrades, async (req, res) => {
   }
 
   try {
-    const [row] = await getPg()(table).insert(values).returning('*');
+    const row = await getPg().transaction(async (trx) => {
+      await lockCatalogOrder(trx);
+      const { last } = await trx(table).max({ last: 'sort_order' }).first();
+      const [created] = await trx(table).insert({ ...values, sort_order: (last ?? 0) + 1 }).returning('*');
+      return created;
+    });
     const grade = toGrade(row);
     await auditGrade(req, 'create', 201, null, grade);
     res.status(201).json(grade);

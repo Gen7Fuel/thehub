@@ -1,7 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router'
-import { ArrowLeft, Plus } from 'lucide-react'
+import { ArrowLeft, GripVertical, Plus } from 'lucide-react'
+import { DndContext, KeyboardSensor, PointerSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
+import { CSS } from '@dnd-kit/utilities'
 import {
   fuelPricingGradesApi,
   type PricingGrade,
@@ -21,7 +24,7 @@ export const Route = createFileRoute('/_navbarLayout/fuel-pricing/manageGrades')
 
 const gradesKey = ['fuel-pricing-grades']
 const storesKey = ['fuel-pricing-grade-stores']
-const blankGrade = { name: '', shortName: '', color: '#64748b', active: true, dashboardVisibility: true, sortOrder: 999 }
+const blankGrade = { name: '', shortName: '', color: '#64748b', active: true, dashboardVisibility: true }
 
 function ManageGradesRoute() {
   const { user } = useAuth()
@@ -37,6 +40,23 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
   const [selectedGradeId, setSelectedGradeId] = useState('')
   const [editor, setEditor] = useState<{ grade?: PricingGrade } | null>(null)
   const grades = useQuery({ queryKey: gradesKey, queryFn: fuelPricingGradesApi.list })
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  )
+  const reorder = useMutation({
+    mutationFn: (orderedGrades: PricingGrade[]) => fuelPricingGradesApi.reorder(orderedGrades.map(grade => grade.gradeId)),
+    onSuccess: async (orderedGrades) => {
+      queryClient.setQueryData(gradesKey, orderedGrades)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: gradesKey }),
+        queryClient.invalidateQueries({ queryKey: ['fuel-pricing-matrix'] }),
+      ])
+    },
+    onError: () => queryClient.invalidateQueries({ queryKey: gradesKey }),
+  })
+  const displayedGrades = reorder.isPending ? (reorder.variables ?? grades.data ?? []) : (grades.data ?? [])
   const storeQueryKey = [...storesKey, user?.id]
   const stores = useQuery({ queryKey: storeQueryKey, queryFn: fuelPricingGradesApi.stores, enabled: tab === 'manage' })
   const activeGrades = (grades.data ?? []).filter(grade => grade.active)
@@ -48,6 +68,7 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: gradesKey }),
         queryClient.invalidateQueries({ queryKey: storesKey }),
+        queryClient.invalidateQueries({ queryKey: ['location-by-name'] }),
       ])
       setEditor(null)
     },
@@ -58,12 +79,21 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
     onSuccess: (store) => {
       queryClient.setQueryData<typeof stores.data>(storeQueryKey, current =>
         current?.map(item => item._id === store._id ? store : item))
+      return queryClient.invalidateQueries({ queryKey: ['location-by-name'] })
     },
   })
 
   function openEditor(grade?: PricingGrade) {
     save.reset()
     setEditor({ grade })
+  }
+
+  function handleDragEnd({ active, over }: DragEndEvent) {
+    if (!over || active.id === over.id || reorder.isPending) return
+    const from = displayedGrades.findIndex(grade => grade.gradeId === active.id)
+    const to = displayedGrades.findIndex(grade => grade.gradeId === over.id)
+    if (from < 0 || to < 0) return
+    reorder.mutate(arrayMove(displayedGrades, from, to))
   }
 
   return (
@@ -85,22 +115,18 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
 
           <TabsContent value="grades" className="space-y-3">
             <div className="flex justify-end">
-              <Button onClick={() => openEditor()}><Plus className="size-4" /> Add grade</Button>
+              <Button disabled={reorder.isPending} onClick={() => openEditor()}><Plus className="size-4" /> Add grade</Button>
             </div>
             {grades.data?.length === 0 && <p className="rounded-lg border bg-white p-4 text-sm text-slate-600">No pricing grades yet.</p>}
-            {grades.data?.map(grade => (
-              <div key={grade.gradeId} className="flex items-start justify-between gap-3 rounded-lg border bg-white p-4">
-                <div className="min-w-0 space-y-1">
-                  <p className="flex items-center gap-2 font-medium text-slate-900">
-                    <span className="size-3 shrink-0 rounded-full border" style={{ backgroundColor: grade.color }} aria-hidden="true" />
-                    <span className="break-words">{grade.name}</span>
-                  </p>
-                  <p className="break-words text-sm text-slate-600">{grade.shortName}</p>
-                  <p className="text-sm text-slate-600">{grade.active ? 'Active' : 'Inactive'} · {grade.dashboardVisibility ? 'Shown on dashboard' : 'Hidden from dashboard'}</p>
-                </div>
-                <Button variant="outline" size="sm" aria-label={`Edit ${grade.name}`} onClick={() => openEditor(grade)}>Edit</Button>
-              </div>
-            ))}
+            {reorder.isError && <p className="text-sm text-red-700" role="alert">{reorder.error.message}</p>}
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+              <SortableContext items={displayedGrades.map(grade => grade.gradeId)} strategy={verticalListSortingStrategy}>
+                {displayedGrades.map(grade => (
+                  <SortableGradeCard key={grade.gradeId} grade={grade} disabled={reorder.isPending}
+                    canReorder={displayedGrades.length > 1} onEdit={() => openEditor(grade)} />
+                ))}
+              </SortableContext>
+            </DndContext>
           </TabsContent>
 
           <TabsContent value="manage" className="space-y-4 rounded-lg border bg-white p-4">
@@ -156,6 +182,37 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
   )
 }
 
+function SortableGradeCard({ grade, disabled, canReorder, onEdit }: {
+  grade: PricingGrade
+  disabled: boolean
+  canReorder: boolean
+  onEdit: () => void
+}) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: grade.gradeId, disabled: disabled || !canReorder })
+  return (
+    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={`relative flex items-start gap-3 rounded-lg border bg-white p-4 ${isDragging ? 'z-20 shadow-md' : ''}`}>
+      {canReorder && (
+        <button ref={setActivatorNodeRef} type="button"
+          className="flex size-10 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 active:cursor-grabbing disabled:opacity-50" disabled={disabled}
+          aria-label={`Reorder ${grade.name}`} {...attributes} {...listeners}>
+          <GripVertical className="size-5" />
+        </button>
+      )}
+      <div className="min-w-0 flex-1 space-y-1">
+        <p className="flex items-center gap-2 font-medium text-slate-900">
+          <span className="size-3 shrink-0 rounded-full border" style={{ backgroundColor: grade.color }} aria-hidden="true" />
+          <span className="break-words">{grade.name}</span>
+        </p>
+        <p className="break-words text-sm text-slate-600">{grade.shortName}</p>
+        <p className="text-sm text-slate-600">{grade.active ? 'Active' : 'Inactive'} · {grade.dashboardVisibility ? 'Shown on dashboard' : 'Hidden from dashboard'}</p>
+      </div>
+      <Button variant="outline" size="sm" disabled={disabled} aria-label={`Edit ${grade.name}`} onClick={onEdit}>Edit</Button>
+    </div>
+  )
+}
+
 function GradeForm({ grade, pending, error, onSave }: {
   grade?: PricingGrade
   pending: boolean
@@ -166,8 +223,8 @@ function GradeForm({ grade, pending, error, onSave }: {
   const willDeactivate = grade?.active && !draft.active
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const { name, shortName, color, active, dashboardVisibility, sortOrder } = draft
-    onSave({ gradeId: grade?.gradeId, fields: { name, shortName, color, active, dashboardVisibility, sortOrder } })
+    const { name, shortName, color, active, dashboardVisibility } = draft
+    onSave({ gradeId: grade?.gradeId, fields: { name, shortName, color, active, dashboardVisibility } })
   }
   return (
     <form onSubmit={submit} className="space-y-4">
@@ -185,12 +242,6 @@ function GradeForm({ grade, pending, error, onSave }: {
           <Input className="w-16 p-1" type="color" value={draft.color} onChange={event => setDraft({ ...draft, color: event.target.value })} />
         </label>
       </div>
-      <label className="block space-y-1 text-sm font-medium">
-        <span>Sort order</span>
-        <Input type="number" required min={0} max={2147483647} step={1}
-          value={Number.isNaN(draft.sortOrder) ? '' : draft.sortOrder}
-          onChange={event => setDraft({ ...draft, sortOrder: event.target.valueAsNumber })} />
-      </label>
       <label className="flex items-center gap-2 text-sm font-medium">
         <input type="checkbox" checked={draft.active} onChange={event => setDraft({ ...draft, active: event.target.checked })} /> Active
       </label>

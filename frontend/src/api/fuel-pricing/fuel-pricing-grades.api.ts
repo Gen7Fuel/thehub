@@ -9,11 +9,12 @@ export interface PricingGradeInput {
   color: string
   active: boolean
   dashboardVisibility: boolean
-  sortOrder: number
 }
 
 export interface PricingGrade extends PricingGradeInput {
   gradeId: string
+  marketGradeCode: string | null
+  sortOrder: number
   createdAt: string
   updatedAt: string
 }
@@ -31,6 +32,10 @@ const config = (action: ActionType, message: string) => requestConfig(
 )
 
 export const fuelPricingGradesApi = {
+  async listForPricing(): Promise<PricingGrade[]> {
+    const options = actionOptions('fuelPricing.setFuelPrice', 'fuel-pricing', 'read', 'fuel-pricing-grade', 'List fuel pricing grades')
+    return (await apiClient.get(url, requestConfig(options))).data
+  },
   async list(): Promise<PricingGrade[]> {
     return (await apiClient.get(url, config('read', 'List fuel pricing grades'))).data
   },
@@ -39,6 +44,9 @@ export const fuelPricingGradesApi = {
   },
   async update(gradeId: string, input: PricingGradeInput): Promise<PricingGrade> {
     return (await apiClient.patch(`${url}/${encodeURIComponent(gradeId)}`, input, config('update', 'Update a fuel pricing grade'))).data
+  },
+  async reorder(gradeIds: string[]): Promise<PricingGrade[]> {
+    return (await apiClient.put(`${url}/order`, { gradeIds }, config('update', 'Reorder fuel pricing grades'))).data
   },
   async stores(): Promise<PricingGradeStore[]> {
     return (await apiClient.get(`${url}/stores`, config('read', 'List stores in fuel pricing grade scope'))).data

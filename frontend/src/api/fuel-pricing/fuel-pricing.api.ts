@@ -36,8 +36,11 @@ export const fuelPricingApi = {
     return (await apiClient.delete(`/fuel-pricing/cancel-schedule/${encodeURIComponent(locationId)}`, requestConfig(options))).data
   },
 
-  async checkPendingVerification<T = unknown>(options: RequestOptions): Promise<T> {
-    return (await apiClient.get('/fuel-pricing/check-pending-verification', requestConfig(options))).data
+  async checkPendingVerification<T = unknown>(options: RequestOptions, locationId?: string): Promise<T> {
+    return (await apiClient.get('/fuel-pricing/check-pending-verification', {
+      ...requestConfig(options),
+      ...(locationId ? { params: { locationId } } : {}),
+    })).data
   },
 
   async verifyPriceReceipt(input: FuelPriceVerification, options: RequestOptions): Promise<FuelPricingMutationResponse> {

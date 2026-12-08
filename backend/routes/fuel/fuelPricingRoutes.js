@@ -17,7 +17,9 @@ const {
   executeRetailPriceUpdate,
 } = require("../../services/pricingCoreService");
 const { SITES_WITHOUT_INFONET } = require("../../services/pricingCoreService");
-const { GRADE_MAP } = require("../../services/pricingCoreService");
+const {
+  getCatalog, assignedGrades, validPrices, legacyPriceGrade, resolvePriceGrade, adoptLegacyCurrentPrices,
+} = require("../../services/retailPriceGrades");
 // Import your custom model layer functions to keep routes lean
 const currentPriceModel = require("../../pg/models/fuelCurrentPrice");
 const logsModel = require("../../pg/models/fuelPriceLog");
@@ -26,6 +28,7 @@ const fuelPriceAuditColumns = [
   "id",
   "site",
   "grade",
+  "fuel_grade_id",
   "price",
   "is_scheduled",
   "scheduled_date_time",
@@ -42,12 +45,20 @@ const getFuelPriceAuditRows = (db, locationId) =>
 const requestSource = (req, fallback) =>
   req.headers["x-action-source"] || fallback;
 
-// Reverse map for incoming database rows (e.g., 'Regular' -> 'REG')
-const REVERSE_GRADE_MAP = Object.fromEntries(
-  Object.entries(GRADE_MAP).map(([key, value]) => [value, key]),
-);
+const verificationLocations = (email) => ({ $or: [{ email }, { managerEmails: email }] });
 
-// GVM Unifi's five price-field labels, keyed the same way as GRADE_MAP.
+function pendingFuelPriceLogs(db, sites) {
+  return db("fuel_price_logs")
+    .whereIn("site", sites)
+    .andWhere(builder => {
+      builder.whereNull("image_url").orWhere(infoNet => {
+        infoNet.whereNotIn("site", SITES_WITHOUT_INFONET).whereNull("infonet_image_url");
+      });
+    })
+    .where("created_at", ">=", db.raw("NOW() - INTERVAL '6 hours'"));
+}
+
+// GVM Unifi's five price-field labels, keyed by legacy market code.
 // Unlike GasBuddy, GVM wants all five grades — no DYED skip.
 const GVM_GRADE_MAP = {
   REG: "Regular Gas",
@@ -494,10 +505,10 @@ router.get("/prices-ticker", async (req, res) => {
     const db = getPg();
 
     // 1. Fetch all current active records from PostgreSQL first
-    const currentPrices = await db("fuel_current_price")
-      .whereNotNull("price")
-      .orderBy("site")
-      .orderBy("grade");
+    const [currentPrices, catalog] = await Promise.all([
+      db("fuel_current_price").whereNotNull("price").orderBy("site").orderBy("grade"),
+      getCatalog(db),
+    ]);
 
     if (!currentPrices || currentPrices.length === 0) {
       return res.json([]);
@@ -535,7 +546,7 @@ router.get("/prices-ticker", async (req, res) => {
       }
 
       groupedTickerData[resolvedStationName].push({
-        grade: row.grade,
+        grade: resolvePriceGrade(row, catalog)?.name ?? row.grade,
         price: parseFloat(row.price).toFixed(3),
         updatedAt: row.updated_at,
       });
@@ -599,14 +610,17 @@ router.get("/current/:locationId", async (req, res) => {
     const locationDoc = await Location.findById(locationId);
     const targetTimezone = locationDoc?.timezone || "America/Toronto";
 
-    const rows = await currentPriceModel.getCurrentPricesBySite(locationId);
+    const [rows, catalog] = await Promise.all([
+      currentPriceModel.getCurrentPricesBySite(locationId),
+      getCatalog(getPg()),
+    ]);
 
     const activeCurrentPrices = rows.reduce((acc, row) => {
-      const frontendCode = REVERSE_GRADE_MAP[row.grade];
+      const frontendCode = resolvePriceGrade(row, catalog)?.grade_id;
       if (!frontendCode) return acc;
 
       acc[frontendCode] = {
-        price: row.price ? parseFloat(row.price) : null,
+        price: row.price == null ? null : parseFloat(row.price),
         updatedAt: row.updated_at,
         scheduled: null,
       };
@@ -656,91 +670,41 @@ router.get("/check-pending-verification", async (req, res) => {
   }
 
   try {
-    const locationDoc = await Location.findOne({
-      $or: [{ email: userEmail }, { managerEmails: userEmail }],
-    });
-
-    if (!locationDoc) {
+    const locations = await Location.find(verificationLocations(userEmail)).select("_id stationName site").lean();
+    const locationsById = new Map(locations.map(location => [String(location._id), location]));
+    if (!locationsById.size) {
+      return res.status(200).json({ requiresVerification: false });
+    }
+    const pending = await pendingFuelPriceLogs(db, [...locationsById.keys()]).orderBy("id", "desc");
+    if (!pending.length) {
       return res.status(200).json({ requiresVerification: false });
     }
 
-    const locationMongoId = String(locationDoc._id);
-
-    // Determine if this particular location bypasses InfoNet checks entirely
-    const hasInfonet = !SITES_WITHOUT_INFONET.includes(locationMongoId);
-
-    // 1. Look for any log rows created in the last 6 hours that are missing required images
-    const unverifiedLogs = await db("fuel_price_logs")
-      .where({ site: locationMongoId })
-      .andWhere((builder) => {
-        if (hasInfonet) {
-          // Standard: Missing either the Bulloch report snapshot OR the InfoNet report snapshot
-          builder.whereNull("image_url").orWhereNull("infonet_image_url");
-        } else {
-          // Exception Site: Only require verification on the core Bulloch snapshot report
-          builder.whereNull("image_url");
-        }
-      })
-      .where("created_at", ">=", db.raw("NOW() - INTERVAL '6 hours'"))
-      .orderBy("id", "asc");
-
-    // If there are no unverified structural logs in the last 6 hours,
-    // it means any recent action was completely unchanged, so we clear the dialog box!
-    if (!unverifiedLogs || unverifiedLogs.length === 0) {
-      return res.status(200).json({ requiresVerification: false });
-    }
-
-    // 2. Reconstruct the accurate delta state from those active unverified rows
-    const unverifiedGradesMap = unverifiedLogs.reduce((acc, log) => {
-      const frontendKey =
-        Object.keys(GRADE_MAP).find((key) => GRADE_MAP[key] === log.grade) ||
-        log.grade;
-      acc[frontendKey] = parseFloat(log.price);
-      return acc;
-    }, {});
-
-    const currentPrices =
-      await currentPriceModel.getCurrentPricesBySite(locationMongoId);
-    const changedGrades = [];
-    const unchangedGrades = [];
-
-    // 3. Re-hydrate the full grades accurately for display matching
-    for (const r of currentPrices) {
-      const frontendKey =
-        Object.keys(GRADE_MAP).find((key) => GRADE_MAP[key] === r.grade) ||
-        r.grade;
-      const currentPriceNum = parseFloat(r.price);
-      const wasChanged = unverifiedGradesMap[frontendKey] !== undefined;
-
-      // Pull the old price by checking the log row right before our unverified change row
-      let exactOldPrice = currentPriceNum;
-      if (wasChanged) {
-        const query = db("fuel_price_logs")
-          .where({ site: locationMongoId, grade: r.grade })
-          .whereNotNull("image_url");
-
-        // Adapt baseline target matching strategy dynamically
-        if (hasInfonet) {
-          query.whereNotNull("infonet_image_url"); // Find last baseline containing BOTH confirmations
-        }
-
-        const previousLog = await query.orderBy("id", "desc").first();
-        if (previousLog) exactOldPrice = parseFloat(previousLog.price);
-      }
-
-      const itemPayload = {
-        gradeId: frontendKey,
-        label: frontendKey,
-        newPrice: currentPriceNum,
-        oldPrice: exactOldPrice,
+    const preferredSite = req.query.locationId;
+    const locationMongoId = pending.find(log => log.site === preferredSite)?.site ?? pending[0].site;
+    const locationDoc = locationsById.get(locationMongoId);
+    const [catalog, currentPrices] = await Promise.all([
+      getCatalog(db), currentPriceModel.getCurrentPricesBySite(locationMongoId),
+    ]);
+    const toItem = (row, oldPrice) => {
+      const grade = resolvePriceGrade(row, catalog);
+      return {
+        gradeId: grade?.grade_id ?? row.fuel_grade_id ?? row.grade,
+        label: grade?.name ?? row.grade,
+        color: grade?.color,
+        legacyCode: grade?.legacy_code,
+        newPrice: Number(row.price),
+        oldPrice: oldPrice == null ? null : Number(oldPrice),
       };
-
-      if (wasChanged) {
-        changedGrades.push(itemPayload);
-      } else {
-        unchangedGrades.push(itemPayload);
-      }
+    };
+    const changed = new Map();
+    for (const log of pending) {
+      if (log.site !== locationMongoId) continue;
+      const item = toItem(log, log.old_price);
+      if (!changed.has(item.gradeId)) changed.set(item.gradeId, item);
     }
+    const unchangedGrades = currentPrices.filter(row => row.price != null)
+      .map(row => toItem(row, row.price)).filter(item => !changed.has(item.gradeId));
 
     return res.status(200).json({
       requiresVerification: true,
@@ -748,10 +712,10 @@ router.get("/check-pending-verification", async (req, res) => {
         stationName: locationDoc.stationName,
         site: locationDoc.site,
         locationId: locationMongoId,
-        changedGrades: changedGrades,
-        unchangedGrades: unchangedGrades,
-        hasStructuralChanges: changedGrades.length > 0,
-        hasInfonet: hasInfonet, // Propagated cleanly to fix frontend conditional button lookups
+        changedGrades: [...changed.values()],
+        unchangedGrades,
+        hasStructuralChanges: true,
+        hasInfonet: !SITES_WITHOUT_INFONET.includes(locationMongoId),
       },
     });
   } catch (err) {
@@ -868,7 +832,7 @@ router.get("/logs/:locationId", async (req, res) => {
 
   try {
     // 1. Fetch the raw sequential audit records from Postgres/MSSQL
-    const rawLogs = await logsModel.getLogsBySite(locationId);
+    const [rawLogs, catalog] = await Promise.all([logsModel.getLogsBySite(locationId), getCatalog(getPg())]);
 
     if (!rawLogs || rawLogs.length === 0) {
       return res.status(200).json({ success: true, logs: [] });
@@ -897,6 +861,7 @@ router.get("/logs/:locationId", async (req, res) => {
 
     // 5. Stitch, format, and align the fields specifically for your frontend layout
     const formattedLogs = rawLogs.map((log) => {
+      const grade = resolvePriceGrade(log, catalog);
       const siteMeta = locationMap.get(String(log.site));
       const postedUser = log.posted_by
         ? userMap.get(String(log.posted_by))
@@ -909,7 +874,8 @@ router.get("/logs/:locationId", async (req, res) => {
         id: log.id,
         dateSK: log.date,
         dayName: log.day,
-        fuelGrade: log.grade,
+        fuelGrade: grade?.name ?? log.grade,
+        fuelGradeColor: grade?.color,
         currentPrice: parseFloat(log.price),
         previousPrice:
           log.old_price !== null ? parseFloat(log.old_price) : null,
@@ -999,19 +965,11 @@ router.put("/verify-price-receipt", async (req, res) => {
   }
 
   try {
-    const pendingRowsQuery = () =>
-      db("fuel_price_logs")
-        .where({ site: locationId })
-        .andWhere((builder) => {
-          if (hasInfonet) {
-            builder.whereNull("image_url").orWhereNull("infonet_image_url");
-          } else {
-            builder.whereNull("image_url");
-          }
-        })
-        .where("created_at", ">=", db.raw("NOW() - INTERVAL '6 hours'"));
+    const locationDoc = await Location.findOne({ _id: locationId, ...verificationLocations(userEmail) });
+    if (!locationDoc) return res.status(403).json({ message: "Access denied for station receipt verification." });
 
-    const beforeRows = await pendingRowsQuery().clone().select(
+    const pendingRowsQuery = () => pendingFuelPriceLogs(db, [locationId]);
+    const beforeRows = await pendingRowsQuery().select(
       "id",
       "site",
       "grade",
@@ -1023,7 +981,8 @@ router.put("/verify-price-receipt", async (req, res) => {
     );
 
     // 3. Update targeted log records
-    const updatedRows = await pendingRowsQuery()
+    const affectedIds = beforeRows.map((row) => row.id);
+    const updatedRows = await pendingRowsQuery().whereIn("id", affectedIds)
       .update({
         image_url: filename,
         infonet_image_url: hasInfonet ? infonetFilename : null,
@@ -1031,7 +990,6 @@ router.put("/verify-price-receipt", async (req, res) => {
         updated_at: db.raw("CURRENT_TIMESTAMP"),
       });
 
-    const affectedIds = beforeRows.map((row) => row.id);
     const afterRows = affectedIds.length
       ? await db("fuel_price_logs")
           .whereIn("id", affectedIds)
@@ -1053,7 +1011,6 @@ router.put("/verify-price-receipt", async (req, res) => {
     );
 
     // 🚀 Real-time broadcast to unlock all manager and main accounts on other devices
-    const locationDoc = await Location.findById(locationId);
     const targetStationName =
       locationDoc?.stationName || locationDoc?.site || locationId;
 
@@ -1111,10 +1068,12 @@ router.put("/verify-price-receipt", async (req, res) => {
       try {
         const gvmSyncEnabled = process.env.GVM_SYNC_ENABLED === "true";
         if (gvmSyncEnabled && updatedRows > 0 && locationDoc.gvmLocationName) {
-          const currentPrices = await currentPriceModel.getCurrentPricesBySite(locationId);
+          const [currentPrices, catalog] = await Promise.all([
+            currentPriceModel.getCurrentPricesBySite(locationId), getCatalog(db),
+          ]);
           const normalizedPrices = {};
           for (const row of currentPrices) {
-            const feCode = REVERSE_GRADE_MAP[String(row.grade).trim()];
+            const feCode = resolvePriceGrade(row, catalog)?.legacy_code;
             const gvmLabel = feCode && GVM_GRADE_MAP[feCode];
             if (gvmLabel && row.price !== undefined && row.price !== null) {
               normalizedPrices[gvmLabel] = row.price;
@@ -1361,6 +1320,10 @@ router.post("/upsert-retail", async (req, res) => {
         .status(404)
         .json({ message: "Target location context not found." });
     }
+    const grades = assignedGrades(locationDoc, await getCatalog(db));
+    if (!validPrices(prices, grades)) {
+      return res.status(400).json({ message: "Submit valid prices for active grades assigned to this station." });
+    }
 
     // Determine target location timezone
     const targetTimezone = locationDoc.timezone || "America/Toronto";
@@ -1444,28 +1407,29 @@ router.post("/upsert-retail", async (req, res) => {
       const safetyBufferMs = 10 * 1000;
       calculatedDelayMs = Math.max(0, calculatedDelayMs - safetyBufferMs);
 
-      const masterFrontendCodes = Object.keys(GRADE_MAP);
       const dbTimestamp = finalTargetMoment.toDate();
 
       // Persist scheduled states across grade records
       await db.transaction(async (trx) => {
-        for (const frontendCode of masterFrontendCodes) {
-          const correspondingDbGradeName = GRADE_MAP[frontendCode];
-          const targetPriceRaw = prices[frontendCode];
-
-          if (targetPriceRaw !== undefined && targetPriceRaw !== null) {
+        await trx.raw("select pg_advisory_xact_lock(hashtext(?))", [locationId]);
+        await adoptLegacyCurrentPrices(trx, locationId, grades);
+        await trx("fuel_current_price").where({ site: locationId, is_scheduled: true })
+          .update({ is_scheduled: false, scheduled_date_time: null, scheduled_price: null });
+        for (const grade of grades) {
+          if (Object.hasOwn(prices, grade.grade_id)) {
             const scheduledValues = {
               is_scheduled: true,
               scheduled_date_time: dbTimestamp,
-              scheduled_price: parseFloat(targetPriceRaw),
+              scheduled_price: prices[grade.grade_id],
             };
             await trx("fuel_current_price")
               .insert({
                 site: locationId,
-                grade: correspondingDbGradeName,
+                grade: legacyPriceGrade(grade),
+                fuel_grade_id: grade.grade_id,
                 ...scheduledValues,
               })
-              .onConflict(["site", "grade"])
+              .onConflict(["site", "fuel_grade_id"])
               .merge(scheduledValues);
           }
         }
@@ -1705,13 +1669,15 @@ router.delete("/cancel-schedule/:locationId", async (req, res) => {
 
   try {
     const locationDoc = await Location.findById(locationId).lean();
-    const beforeRows = (await getFuelPriceAuditRows(db, locationId)).filter(
-      (row) => row.is_scheduled,
-    );
-    await db("fuel_current_price").where({ site: locationId }).update({
-      is_scheduled: false,
-      scheduled_date_time: null,
-      scheduled_price: null,
+    const beforeRows = await db.transaction(async (trx) => {
+      await trx.raw("select pg_advisory_xact_lock(hashtext(?))", [locationId]);
+      const rows = (await getFuelPriceAuditRows(trx, locationId)).filter(row => row.is_scheduled);
+      await trx("fuel_current_price").where({ site: locationId, is_scheduled: true }).update({
+        is_scheduled: false,
+        scheduled_date_time: null,
+        scheduled_price: null,
+      });
+      return rows;
     });
 
     if (beforeRows.length > 0) {
@@ -1771,6 +1737,10 @@ router.put("/edit-schedule-prices", async (req, res) => {
         .status(404)
         .json({ message: "Target location context not found." });
     }
+    const grades = assignedGrades(locationDoc, await getCatalog(db));
+    if (!validPrices(prices, grades)) {
+      return res.status(400).json({ message: "Submit valid prices for active grades assigned to this station." });
+    }
     const targetTimezone = locationDoc.timezone || "America/Toronto";
     const stationName =
       locationDoc.stationName || locationDoc.site || "Station";
@@ -1818,33 +1788,39 @@ router.put("/edit-schedule-prices", async (req, res) => {
     }
 
     // 4. Execute atomic updates modifying target price parameters (and time if changed)
-    const masterFrontendCodes = Object.keys(GRADE_MAP);
-
-    await db.transaction(async (trx) => {
-      for (const frontendCode of masterFrontendCodes) {
-        const correspondingDbGradeName = GRADE_MAP[frontendCode];
-        const targetPriceRaw = prices[frontendCode];
-
-        if (targetPriceRaw !== undefined && targetPriceRaw !== null) {
-          const updatePayload = {
-            scheduled_price: parseFloat(targetPriceRaw)
+    const edited = await db.transaction(async (trx) => {
+      await trx.raw("select pg_advisory_xact_lock(hashtext(?))", [locationId]);
+      const currentSchedule = await trx("fuel_current_price").where({ site: locationId, is_scheduled: true })
+        .where({ scheduled_date_time: existingRows[0].scheduled_date_time }).first("id");
+      if (!currentSchedule) return false;
+      await adoptLegacyCurrentPrices(trx, locationId, grades);
+      if (isTimeChanged) {
+        await trx("fuel_current_price").where({ site: locationId, is_scheduled: true })
+          .update({ scheduled_date_time: dbTimestamp });
+      }
+      for (const grade of grades) {
+        if (Object.hasOwn(prices, grade.grade_id)) {
+          const scheduledValues = {
+            is_scheduled: true,
+            scheduled_date_time: isTimeChanged ? dbTimestamp : existingRows[0].scheduled_date_time,
+            scheduled_price: prices[grade.grade_id],
           };
-
-          // Only overwrite the timestamp row column if the user explicitly picked a new time
-          if (isTimeChanged) {
-            updatePayload.scheduled_date_time = dbTimestamp;
-          }
-
           await trx("fuel_current_price")
-            .where({
+            .insert({
               site: locationId,
-              grade: correspondingDbGradeName,
-              is_scheduled: true,
+              grade: legacyPriceGrade(grade),
+              fuel_grade_id: grade.grade_id,
+              ...scheduledValues,
             })
-            .update(updatePayload);
+            .onConflict(["site", "fuel_grade_id"])
+            .merge(scheduledValues);
         }
       }
+      return true;
     });
+    if (!edited) {
+      return res.status(409).json({ message: "The schedule changed. Refresh and try again." });
+    }
 
     // 5. Conditional Queue Dispatching
     if (isTimeChanged) {

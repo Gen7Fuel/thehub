@@ -44,6 +44,7 @@ it('uses the catalog cards and selects station pricing through the market code',
   const diesel = screen.getByRole('button', { name: /road diesel/i })
   fireEvent.click(diesel)
   expect(diesel).toHaveAttribute('aria-pressed', 'true')
+  expect(diesel).toHaveStyle({ backgroundColor: '#fbbf24' })
   expect(screen.getByText('$1.6543')).toBeVisible()
 
   fireEvent.click(screen.getByRole('button', { name: /station b/i }))

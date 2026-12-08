@@ -61,8 +61,18 @@ import { PasswordProtection } from "@/components/custom/PasswordProtection";
 import { AuditSummaryChart } from "@/components/custom/dashboard/auditCharts";
 import { stationAuditsService } from '@/api/station-audits/station-audits.service';
 import type { StationAuditSectionListReadModel } from '@/api/station-audits/station-audits.types';
-import { getGradeTheme } from "./fuel-pricing"; // Adjust relative path as needed
-import { ArrowDownRight, ArrowUpRight, Minus, Table2 } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Car, Minus, Table2, Truck, Zap } from "lucide-react";
+
+// The home dashboard still receives legacy grade names from its price feed.
+const homeFuelGradeThemes = new Map([
+  ["Regular", { color: "bg-green-500", label: "text-green-700", light: "bg-green-50/50", icon: Car }],
+  ["Mid Grade", { color: "bg-gradient-to-r from-green-500 to-red-500", label: "text-emerald-800", light: "bg-emerald-50/30", icon: Car }],
+  ["Premium", { color: "bg-red-500", label: "text-red-700", light: "bg-red-50/50", icon: Zap }],
+  ["Diesel", { color: "bg-amber-400", label: "text-amber-700", light: "bg-amber-50/50", icon: Truck }],
+  ["Dyed Premium", { color: "bg-[#c6395c]", label: "text-[#c6395c]", light: "bg-[#c6395c]/10", icon: Truck }],
+  ["Dyed Diesel", { color: "bg-red-800", label: "text-red-950", light: "bg-red-50/30", icon: Truck }],
+])
+const defaultHomeFuelGradeTheme = { color: "bg-slate-600", label: "text-slate-700", light: "bg-slate-50", icon: Car };
 
 // Define the dashboard route using TanStack Router
 export const Route = createFileRoute("/_navbarLayout/dashboard")({
@@ -2014,7 +2024,7 @@ function RouteComponent() {
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-flow-col md:auto-cols-fr gap-4">
                   {currentSiteGrades.map((item) => {
-                    const theme = getGradeTheme(item.grade);
+                    const theme = homeFuelGradeThemes.get(item.grade) ?? defaultHomeFuelGradeTheme;
                     const IconComponent = theme.icon;
 
                     return (

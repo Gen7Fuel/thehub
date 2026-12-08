@@ -11,21 +11,12 @@ const { priceTimeoutQueue } = require("../queues/priceTimeoutQueue");
 const { fuelNotificationQueue } = require("../queues/fuelNotificationQueue");
 const currentPriceModel = require("../pg/models/fuelCurrentPrice");
 const logsModel = require("../pg/models/fuelPriceLog");
+const { getCatalog, assignedGrades, legacyPriceGrade, adoptLegacyCurrentPrices } = require("./retailPriceGrades");
 
 
 // --- GLOBAL ROUTE EXCEPTIONS CONFIGURATION ---
 // Add the specific location IDs (Mongo ID strings) that do not possess physical InfoNet terminal layers
 export const SITES_WITHOUT_INFONET = ["687aa45d0d4d01e74f0b0e9e"];
-
-// Bi-directional dictionary to map Frontend Short Codes <-> Database Strings
-export const GRADE_MAP = {
-  REG: "Regular",
-  MID: "Mid Grade",
-  PNL: "Premium",
-  DSL: "Diesel",
-  DYED: "Dyed Diesel",
-  "GAS-DYED": "Dyed Premium",
-};
 
 export async function executeRetailPriceUpdate({
   locationId,
@@ -34,6 +25,7 @@ export async function executeRetailPriceUpdate({
   postedByUserIdStr,
   userEmail,
   appIo,
+  scheduledAt,
 }) {
   const db = getPg();
   const now = new Date();
@@ -57,22 +49,27 @@ export async function executeRetailPriceUpdate({
   );
   const uniqueUserIds = targetedUsers.map((u) => String(u._id));
 
-  // Retrieve current records
-  const existingRows =
-    await currentPriceModel.getCurrentPricesBySite(locationId);
   const changedGradesList = [];
   const unchangedGradesList = [];
   let databaseWritesExecutedCount = 0;
 
-  const masterFrontendCodes = Object.keys(GRADE_MAP);
-
-  await db.transaction(async (trx) => {
-    for (const frontendCode of masterFrontendCodes) {
-      const correspondingDbGradeName = GRADE_MAP[frontendCode];
-      const matchingDbRow = existingRows.find(
-        (row) =>
-          String(row.grade).trim() === String(correspondingDbGradeName).trim(),
-      );
+  const executed = await db.transaction(async (trx) => {
+    await trx.raw("select pg_advisory_xact_lock(hashtext(?))", [locationId]);
+    const grades = assignedGrades(locationDoc, await getCatalog(trx));
+    await adoptLegacyCurrentPrices(trx, locationId, grades);
+    const existingRows = await currentPriceModel.getCurrentPricesBySite(locationId, trx);
+    const scheduledRows = scheduledAt && existingRows.filter(row =>
+      row.is_scheduled && row.scheduled_date_time &&
+      new Date(row.scheduled_date_time).getTime() === new Date(scheduledAt).getTime(),
+    );
+    if (scheduledRows && !scheduledRows.length) return false;
+    const targets = scheduledRows
+      ? Object.fromEntries(scheduledRows.flatMap(row =>
+          row.fuel_grade_id && row.scheduled_price != null ? [[row.fuel_grade_id, row.scheduled_price]] : []))
+      : prices;
+    for (const grade of grades) {
+      const frontendCode = grade.grade_id;
+      const matchingDbRow = existingRows.find((row) => row.fuel_grade_id === frontendCode);
 
       const hasValidPriceRecord =
         matchingDbRow &&
@@ -82,7 +79,7 @@ export async function executeRetailPriceUpdate({
         ? parseFloat(matchingDbRow.price)
         : 0;
       const isNewRecordForSite = !hasValidPriceRecord;
-      const targetPriceRaw = prices[frontendCode];
+      const targetPriceRaw = targets[frontendCode];
 
       if (
         (targetPriceRaw === undefined || targetPriceRaw === null) &&
@@ -98,7 +95,9 @@ export async function executeRetailPriceUpdate({
 
       const itemStatePayload = {
         gradeId: frontendCode,
-        label: correspondingDbGradeName,
+        label: grade.name,
+        color: grade.color,
+        legacyCode: grade.legacy_code,
         oldPrice: isNewRecordForSite ? null : currentDbPrice,
         newPrice: parsedTargetPrice,
       };
@@ -112,7 +111,8 @@ export async function executeRetailPriceUpdate({
         await currentPriceModel.upsertCurrentPrice(
           {
             site: locationId,
-            grade: correspondingDbGradeName,
+            fuel_grade_id: frontendCode,
+            grade: legacyPriceGrade(grade),
             price: parsedTargetPrice,
             old_price: isNewRecordForSite ? null : currentDbPrice,
             last_updated_by: postedByUserIdStr,
@@ -125,7 +125,8 @@ export async function executeRetailPriceUpdate({
             date: dateSK,
             day: currentDayName,
             site: locationId,
-            grade: correspondingDbGradeName,
+            fuel_grade_id: frontendCode,
+            grade: legacyPriceGrade(grade),
             price: parsedTargetPrice,
             old_price: isNewRecordForSite ? null : currentDbPrice,
             image_url: null,
@@ -136,7 +137,14 @@ export async function executeRetailPriceUpdate({
         );
       }
     }
+    if (scheduledRows) {
+      await trx("fuel_current_price").whereIn("id", scheduledRows.map(row => row.id)).update({
+        is_scheduled: false, scheduled_date_time: null, scheduled_price: null,
+      });
+    }
+    return true;
   });
+  if (!executed) return { databaseWritesExecutedCount: 0, uniqueUserIdsCount: 0 };
 
   // Background systems (Pushover, GasBuddy, Email, Sockets)
   try {

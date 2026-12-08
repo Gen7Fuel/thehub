@@ -24,6 +24,53 @@ export interface FuelPriceVerification {
   infonetFilename?: string | null
 }
 
+export interface FuelPriceVerificationGrade {
+  gradeId: string
+  label: string
+  color?: string
+  legacyCode?: string | null
+  oldPrice: number | null
+  newPrice: number
+}
+
+export interface FuelPriceVerificationPayload {
+  stationName: string
+  site?: string
+  locationId: string
+  changedGrades: FuelPriceVerificationGrade[]
+  unchangedGrades: FuelPriceVerificationGrade[]
+  hasStructuralChanges: boolean
+  hasInfonet?: boolean
+  batchTimestamp?: string
+}
+
+export interface PendingFuelPriceVerification {
+  requiresVerification: boolean
+  payload?: FuelPriceVerificationPayload
+}
+
+interface FuelPricingLogUser {
+  id: string
+  fullName: string
+  email: string
+}
+
+export interface FuelPricingLog {
+  id: number
+  dateSK: string
+  dayName: string
+  fuelGrade: string
+  fuelGradeColor?: string
+  currentPrice: number
+  previousPrice: number | null
+  imageUrl: string | null
+  infonetImageUrl: string | null
+  postedBy: FuelPricingLogUser | null
+  receivedBy: FuelPricingLogUser | null
+  postedAt: string | null
+  receivedAt: string | null
+}
+
 export interface FuelPricingMutationResponse {
   success?: boolean
   message?: string

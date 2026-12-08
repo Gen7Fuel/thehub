@@ -4,6 +4,7 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const { getPg } = require('../config/pg');
 const Location = require('../models/Location');
+const { lockCatalogOrder } = require('../services/retailPriceGrades');
 
 const grades = [
   { legacy_code: 'REG', name: 'Regular', short_name: 'REG', color: '#22c55e' },
@@ -13,9 +14,8 @@ const grades = [
   { legacy_code: 'DSL', name: 'Diesel', short_name: 'DSL', color: '#fbbf24' },
   { legacy_code: 'DYED', name: 'Dyed Diesel', short_name: 'DYED', color: '#991b1b' },
   { legacy_code: 'GAS-DYED', name: 'Dyed Premium', short_name: 'PULD', color: '#c6395c' },
-].map((grade, index) => ({
+].map((grade) => ({
   ...grade,
-  sort_order: index + 1,
   active: true,
   dashboard_visibility: grade.legacy_code !== 'MID',
 }));
@@ -25,6 +25,7 @@ const pricingTables = ['fuel_price_logs', 'fuel_current_price'];
 
 async function rotateLegacyGradeIds(db) {
   return db.transaction(async (trx) => {
+    await lockCatalogOrder(trx);
     // IDs from the PostgreSQL default are uppercase UUIDv4 strings without dashes.
     const rotated = await trx('fuel_pricing_grades')
       .whereNull('previous_grade_id')
@@ -70,12 +71,16 @@ async function run() {
   const db = getPg();
   try {
     await mongoose.connect(process.env.MONGO_URI, { autoIndex: false, autoCreate: false });
-    const saved = await db('fuel_pricing_grades')
-      .insert(grades)
-      .onConflict('legacy_code')
-      .merge({ sort_order: db.ref('excluded.sort_order'), updated_at: db.fn.now() })
-      .whereRaw('fuel_pricing_grades.sort_order IS DISTINCT FROM excluded.sort_order')
-      .returning('grade_id');
+    const saved = await db.transaction(async (trx) => {
+      await lockCatalogOrder(trx);
+      const existing = await trx('fuel_pricing_grades').select('legacy_code', 'sort_order');
+      const existingCodes = new Set(existing.map(grade => grade.legacy_code));
+      const last = existing.reduce((max, grade) => Math.max(max, grade.sort_order), 0);
+      const missing = grades.filter(grade => !existingCodes.has(grade.legacy_code))
+        .map((grade, index) => ({ ...grade, sort_order: last + index + 1 }));
+      if (!missing.length) return [];
+      return trx('fuel_pricing_grades').insert(missing).returning('grade_id');
+    });
     const rotated = await rotateLegacyGradeIds(db);
     const { updated, remapped, skippedNames, catalogByCode } = await db.transaction(async (trx) => {
       // Use the same row locks as the management API to serialize with deactivation.
@@ -129,7 +134,7 @@ async function run() {
       return { updated, remapped, skippedNames, catalogByCode };
     });
 
-    console.log(`Inserted or reordered ${saved.length} pricing grades. Rotated ${rotated} legacy IDs.`);
+    console.log(`Inserted ${saved.length} pricing grades. Rotated ${rotated} legacy IDs.`);
     console.log(`Remapped ${remapped} location assignments and backfilled grades on ${updated} locations.`);
     if (skippedNames.size) {
       console.log(`Unmatched, inactive, or ambiguous legacy names: ${[...skippedNames].sort().join(', ')}`);

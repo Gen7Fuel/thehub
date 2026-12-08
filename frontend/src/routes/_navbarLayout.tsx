@@ -16,8 +16,11 @@ import MaintenanceBanner from "@/components/custom/MaintenanceBanner";
 import NotificationPopup from "@/components/custom/NotificationPopup";
 import { OfflineBanner } from "@/components/custom/OfflineBanner";
 import FuelPriceTicker from "@/components/custom/FuelPriceTicker";
+import { getPriceGradeBadgeStyle } from "@/lib/fuelPricingColor";
+import { hydrateFuelPriceGradeColors } from "@/lib/fuelPriceVerification";
 import { getSocket } from "@/lib/websocket";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
+import type { FuelPriceVerificationPayload, PendingFuelPriceVerification } from "@/api/fuel-pricing/fuel-pricing.types";
 import { notificationsService } from "@/api/notifications/notifications.service";
 import { Toaster } from "sonner";
 import {
@@ -49,29 +52,6 @@ export const Route = createFileRoute("/_navbarLayout")({
   component: RouteComponent,
 });
 
-// Dynamic class lookup for fuel grade styles matching your internal layout parameters
-const getGradePillBadgeStyle = (gradeLabel: string) => {
-  switch (gradeLabel) {
-    case "Regular":
-    case "REG":
-      return "bg-green-500 text-white";
-    case "Premium":
-    case "PNL":
-      return "bg-red-500 text-white";
-    case "Mid Grade":
-    case "MID":
-      return "bg-gradient-to-r from-green-500 to-red-500 text-white";
-    case "Diesel":
-    case "DSL":
-      return "bg-amber-400 text-slate-900";
-    case "Dyed Diesel":
-    case "DYED":
-      return "bg-red-800 text-white";
-    default:
-      return "bg-slate-600 text-white";
-  }
-};
-
 // Clean labels mapping dictionary helper for layout standardization
 const DISPLAY_LABELS: Record<string, string> = {
   REG: "Regular",
@@ -89,17 +69,9 @@ function RouteComponent() {
   const navigate = useNavigate();
 
   // --- COMPONENT LEVEL MANAGEMENT MATRIX ---
-  const [isPriceOverlayActive, setIsPriceOverlayActive] = useState(false);
-  const [pricePayload, setPricePayload] = useState<{
-    stationName: string;
-    site?: string;
-    locationId: string;
-    changedGrades: any[];
-    unchangedGrades: any[];
-    hasStructuralChanges: boolean;
-    hasInfonet?: boolean; // Added support flag parameter here
-    batchTimestamp?: string;
-  } | null>(null);
+  const [pricePayload, setPricePayload] = useState<FuelPriceVerificationPayload | null>(null);
+  const activeVerification = useRef<FuelPriceVerificationPayload | null>(null);
+  const verificationRevision = useRef(0);
 
   // Native hardware camera capture state machine tracking
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -110,27 +82,43 @@ function RouteComponent() {
   const [infonetBase64, setInfonetBase64] = useState<string | null>(null);
   const [showCameraPreviewMode, setShowCameraPreviewMode] = useState(false);
 
+  const resetReceiptPhotos = useCallback(() => {
+    setBullochBase64(null);
+    setInfonetBase64(null);
+    setActiveUploadStep(null);
+    setShowCameraPreviewMode(false);
+  }, []);
+
+  const applyVerificationPayload = useCallback((payload: FuelPriceVerificationPayload | null) => {
+    if (payload?.locationId !== activeVerification.current?.locationId || !payload) resetReceiptPhotos();
+    activeVerification.current = payload;
+    setPricePayload(payload);
+  }, [resetReceiptPhotos]);
+
   // --- RE-HYDRATION AND INITIALIZATION SYSTEM ---
   const verifyPendingPriceStatus = useCallback(async () => {
     try {
       if (!localStorage.getItem("token")) return;
 
-      const data = await fuelPricingService.checkPendingVerification<any>();
-
-      if (data?.requiresVerification && data?.payload) {
-        setPricePayload(data.payload);
-        setIsPriceOverlayActive(true);
-      }
+      const revision = ++verificationRevision.current;
+      const data = await fuelPricingService.checkPendingVerification<PendingFuelPriceVerification>(
+        activeVerification.current?.locationId,
+      );
+      if (revision !== verificationRevision.current) return;
+      if (data?.requiresVerification && data.payload) applyVerificationPayload(data.payload);
+      else if (data?.requiresVerification === false) applyVerificationPayload(null);
     } catch (err) {
       console.error(
         "Failed verifying outstanding verification status logs:",
         err,
       );
     }
-  }, []);
+  }, [applyVerificationPayload]);
 
   useEffect(() => {
-    verifyPendingPriceStatus();
+    void verifyPendingPriceStatus();
+    window.addEventListener("focus", verifyPendingPriceStatus);
+    return () => window.removeEventListener("focus", verifyPendingPriceStatus);
   }, [verifyPendingPriceStatus]);
 
   // Helper trigger to accurately handle which report snapshot is being targeted
@@ -160,11 +148,10 @@ function RouteComponent() {
   // 2. Adjust verification mutations block
   const submitTerminalVerificationMutation = useMutation({
     mutationFn: async () => {
-      if (!pricePayload) return;
+      if (!pricePayload) throw new Error("No price verification is selected.");
 
       // Clean informational sweep logic pathway (Bypasses camera uploads entirely)
       if (!pricePayload.hasStructuralChanges) {
-        setIsPriceOverlayActive(false);
         return;
       }
 
@@ -173,17 +160,11 @@ function RouteComponent() {
 
       if (requiresInfoNetUpload) {
         if (!bullochBase64 || !infonetBase64) {
-          alert(
-            "Please make sure you have taken pictures of BOTH the Bulloch and InfoNet reports before submitting.",
-          );
-          return;
+          throw new Error("Take both the Bulloch and InfoNet photos before submitting.");
         }
       } else {
         if (!bullochBase64) {
-          alert(
-            "Please make sure you have taken a picture of the Bulloch report before submitting.",
-          );
-          return;
+          throw new Error("Take the Bulloch photo before submitting.");
         }
       }
 
@@ -216,19 +197,13 @@ function RouteComponent() {
         pricePayload.stationName,
       );
     },
-    onSuccess: () => {
-      setIsPriceOverlayActive(false);
-      setBullochBase64(null);
-      setInfonetBase64(null);
-      setActiveUploadStep(null);
-      setShowCameraPreviewMode(false);
-      setPricePayload(null);
+    onSuccess: async () => {
+      resetReceiptPhotos();
+      await verifyPendingPriceStatus();
     },
     onError: (err: any) => {
       console.error("Audit lock release failure:", err);
-      alert(
-        "Something went wrong saving the report photos. Please check your network and try again.",
-      );
+      alert(err instanceof Error ? err.message : "The report photos could not be saved. Try again.");
     },
   });
 
@@ -283,13 +258,22 @@ function RouteComponent() {
       window.dispatchEvent(new Event("notificationRead"));
     };
 
-    const handleRetailPriceEvent = (data: any) => {
+    const handleRetailPriceEvent = (data: FuelPriceVerificationPayload) => {
       console.log("⛽ Live Retail Price Event Synced: ", data);
 
-      // Explicit conditional logic: Only open if changes occurred.
-      // If it's a completely unchanged informational trigger, it won't force a persistence state
-      setPricePayload(data);
-      setIsPriceOverlayActive(true);
+      const current = activeVerification.current;
+      if (current?.hasStructuralChanges && (!data.hasStructuralChanges || current.locationId !== data.locationId)) return;
+      verificationRevision.current += 1;
+      if (current?.hasStructuralChanges && data.hasStructuralChanges) resetReceiptPhotos();
+      applyVerificationPayload(data);
+      if ([...data.changedGrades, ...data.unchangedGrades].some(grade => !grade.color)) {
+        void fuelPricingService.checkPendingVerification<PendingFuelPriceVerification>(data.locationId)
+          .then(({ payload }) => {
+            if (!payload || activeVerification.current !== data) return;
+            applyVerificationPayload(hydrateFuelPriceGradeColors(data, payload));
+          })
+          .catch(error => console.error("Failed to load pricing grade colors:", error));
+      }
     };
     // 🚀 NEW: Clears and closes the dialog when another account verifies the pricing
     const handleRetailPriceVerifiedEvent = (data: { locationId: string }) => {
@@ -298,25 +282,21 @@ function RouteComponent() {
         data,
       );
 
-      // Safety verification: Ensure this matches the station the layout is managing
-      setIsPriceOverlayActive(false);
-      setBullochBase64(null);
-      setInfonetBase64(null);
-      setActiveUploadStep(null);
-      setShowCameraPreviewMode(false);
-      setPricePayload(null);
+      if (data.locationId === activeVerification.current?.locationId) void verifyPendingPriceStatus();
     };
 
     socket.on("new-notification", handleNewNotification);
+    socket.on("connect", verifyPendingPriceStatus);
     socket.on("retail-price-published", handleRetailPriceEvent);
     socket.on("retail-price-verified", handleRetailPriceVerifiedEvent); // 🚀 Bind new event handler
 
     return () => {
       socket.off("new-notification", handleNewNotification);
+      socket.off("connect", verifyPendingPriceStatus);
       socket.off("retail-price-published", handleRetailPriceEvent);
       socket.off("retail-price-verified", handleRetailPriceVerifiedEvent); // 🚀 Unbind event handler
     };
-  }, [fetchUnreadSummary]);
+  }, [fetchUnreadSummary, applyVerificationPayload, resetReceiptPhotos, verifyPendingPriceStatus]);
 
   const handleDismiss = useCallback(async () => {
     setShowPopup(false);
@@ -384,17 +364,16 @@ function RouteComponent() {
       />
 
       <Dialog
-        open={isPriceOverlayActive}
+        open={pricePayload !== null}
         onOpenChange={(open) => {
-          // If the user tries to close the modal by clicking outside or hitting ESC,
-          // open will be false. Intercept it here and do nothing.
-          if (!open) return;
+          if (!open && !activeVerification.current?.hasStructuralChanges) applyVerificationPayload(null);
         }}
       >
         <DialogContent
           className="max-w-2xl bg-white border border-slate-200 shadow-2xl p-6 rounded-3xl gap-4 flex flex-col justify-between"
-          // onPointerDownOutside={(e: any) => e.preventDefault()}
-          // onEscapeKeyDown={(e: any) => e.preventDefault()}
+          showCloseButton={!pricePayload?.hasStructuralChanges}
+          onInteractOutside={event => { if (pricePayload?.hasStructuralChanges) event.preventDefault(); }}
+          onEscapeKeyDown={event => { if (pricePayload?.hasStructuralChanges) event.preventDefault(); }}
         >
           {/* CAMERA INTERCEPT PREVIEW OVERLAY VIEW */}
           {showCameraPreviewMode ? (
@@ -478,15 +457,16 @@ function RouteComponent() {
                       </h4>
 
                       <div className="grid gap-2">
-                        {pricePayload.changedGrades.map((item: any) => (
+                        {pricePayload.changedGrades.map((item) => (
                           <div
                             key={item.gradeId}
                             className="flex items-center justify-between p-3 bg-white border border-slate-200 rounded-2xl shadow-sm transition-all"
                           >
                             <span
-                              className={`text-xs font-black w-28 h-7 flex items-center justify-center text-center rounded-md tracking-wider uppercase shrink-0 ${getGradePillBadgeStyle(item.gradeId)}`}
+                              className="text-xs font-black w-28 h-7 flex items-center justify-center text-center rounded-md tracking-wider uppercase shrink-0"
+                              style={getPriceGradeBadgeStyle(item.color)}
                             >
-                              {DISPLAY_LABELS[item.gradeId] || item.label}
+                              {item.color ? item.label : DISPLAY_LABELS[item.gradeId] || item.label}
                             </span>
 
                             <div className="flex items-center gap-4 text-sm font-bold tracking-tight">
@@ -525,15 +505,16 @@ function RouteComponent() {
                       </h4>
 
                       <div className="grid gap-2">
-                        {pricePayload.unchangedGrades.map((item: any) => (
+                        {pricePayload.unchangedGrades.map((item) => (
                           <div
                             key={item.gradeId}
                             className="flex items-center justify-between p-2.5 bg-slate-50/60 border border-slate-200/60 rounded-2xl"
                           >
                             <span
-                              className={`text-[11px] font-extrabold w-28 h-6 flex items-center justify-center text-center rounded-md tracking-wide uppercase opacity-75 shrink-0 ${getGradePillBadgeStyle(item.gradeId)}`}
+                              className="text-[11px] font-extrabold w-28 h-6 flex items-center justify-center text-center rounded-md tracking-wide uppercase opacity-75 shrink-0"
+                              style={getPriceGradeBadgeStyle(item.color)}
                             >
-                              {DISPLAY_LABELS[item.gradeId] || item.label}
+                              {item.color ? item.label : DISPLAY_LABELS[item.gradeId] || item.label}
                             </span>
 
                             <div className="flex items-center gap-2">
