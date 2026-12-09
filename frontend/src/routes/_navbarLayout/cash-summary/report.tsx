@@ -28,7 +28,7 @@ import { isApiError } from "@/api/core/errors";
 
 const SITE_CONFIG = {
   waversCheques: ["Wavers West", "Wavers East"],
-  excludeAdjustedOvSh: ["Wavers West", "Wavers East", "Sioux Valley"],
+  lotteryAdjustedSites: ["Oliver", "Osoyoos"],
   excludeAR: ["Oliver", "Osoyoos"],
   excludeAP: ["Oliver", "Osoyoos", "Wavers East", "Wavers West", "Sioux Valley"],
 };
@@ -485,8 +485,10 @@ function RouteComponent() {
     appliedHandheld +
     appliedPrepays;
 
-  const effectiveOverShort =
-    lottery && site !== "Wavers West" ? adjustedOverShort : overShort;
+  const showLotterySection = Boolean(
+    lottery && SITE_CONFIG.lotteryAdjustedSites.includes(site),
+  );
+  const effectiveOverShort = showLotterySection ? adjustedOverShort : overShort;
   const notesRequired = Math.abs(effectiveOverShort) > 25;
   const notesProvided = noteText.trim().length > 0;
   const readiness = report?.readiness;
@@ -514,9 +516,6 @@ function RouteComponent() {
   ].filter(Boolean);
   const canViewShiftReport = Boolean(
     access?.accounting?.cashSummary?.report?.viewShiftReport,
-  );
-  const showLotterySection = Boolean(
-    lottery && !SITE_CONFIG.excludeAdjustedOvSh.includes(site),
   );
   const showARSection = Boolean(
     arData && !SITE_CONFIG.excludeAR.includes(site),
