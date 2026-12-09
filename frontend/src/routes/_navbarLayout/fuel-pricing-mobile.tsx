@@ -1,5 +1,8 @@
 import { useState } from "react";
+import { getPriceGradeBadgeStyle } from "@/lib/fuelPricingColor";
 import { createFileRoute } from "@tanstack/react-router";
+import { ManagePricingGradesButton } from "@/components/custom/ManagePricingGradesButton";
+import { FuelPricingLogsDialog } from "@/components/custom/FuelPricingLogsDialog";
 import { useSite } from "@/context/SiteContext";
 import { useAuth } from "@/context/AuthContext";
 // import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -12,6 +15,7 @@ import {
   ShieldAlert,
   Edit3,
   CalendarDays,
+  History,
   Trash2,
   AlertTriangle,
 } from "lucide-react";
@@ -36,8 +40,7 @@ import {
 
 import {
   useFuelPricing,
-  SORTED_DISPLAY_GRADES,
-  getFormGradeTheme,
+  toPriceDigits,
   formatStationTimestamp,
   formatRawStationString,
 } from "@/hooks/useFuelPricing";
@@ -82,6 +85,13 @@ function FuelPricingMobilePanel() {
     setScheduledDateTime,
     canUpdateFuelPricing,
     dbLocation,
+    locationMongoId,
+    isLogsOpen,
+    setIsLogsOpen,
+    loadingLogs,
+    historyLogPayload,
+    stationGrades,
+    gradeCatalogError,
     stationTimeZone,
     activePostgresPrices,
     hasExistingSchedule,
@@ -106,6 +116,12 @@ function FuelPricingMobilePanel() {
             <Coins className="w-4 h-4 text-sky-600 shrink-0" />
             <span>Fuel Pricing Module</span>
           </h2>
+          {locationMongoId && canUpdateFuelPricing && (
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsLogsOpen(true)}>
+              <History className="size-3" />
+              View Logs
+            </Button>
+          )}
         </div>
 
         {/* SITE SELECTOR DROPDOWN */}
@@ -153,16 +169,15 @@ function FuelPricingMobilePanel() {
       )}
 
       {/* MAIN MOBILE FORM VIEW */}
+      {gradeCatalogError && <p role="alert" className="p-2 text-xs text-red-700">Unable to load pricing grades.</p>}
       {!globalLoadingState && canUpdateFuelPricing && dbLocation && (
         <div className="flex-1 min-h-0 mt-2">
           <div className="h-full overflow-y-auto pr-0.5 space-y-2.5 max-h-[calc(100vh-140px)] scrollbar-thin pb-4">
-            {SORTED_DISPLAY_GRADES.map((grade) => {
-              const isSellsGrade = dbLocation.availableGrades?.includes(
-                grade.lookup,
-              );
-              if (!isSellsGrade) return null;
-
-              const liveDataRecord = activePostgresPrices?.[grade.id];
+            {!gradeCatalogError && stationGrades.length === 0 && (
+              <p className="p-2 text-xs text-slate-600">No active pricing grades are assigned to this station.</p>
+            )}
+            {stationGrades.map((grade) => {
+              const liveDataRecord = activePostgresPrices?.[grade.gradeId];
               const livePostgresVal = liveDataRecord?.price;
               const rawTimestamp = liveDataRecord?.updatedAt;
               const scheduledRecord = liveDataRecord?.scheduled;
@@ -176,27 +191,24 @@ function FuelPricingMobilePanel() {
                 scheduledRecord?.scheduledAt,
               );
 
-              const cleanInputString = prices[grade.id] || "";
-              const formattedLiveCompareString = livePostgresVal
-                ? String(livePostgresVal).replace(".", "")
-                : "";
+              const cleanInputString = prices[grade.gradeId] || "";
+              const formattedLiveCompareString = toPriceDigits(livePostgresVal);
               const isUnchangedValue =
                 cleanInputString !== "" &&
                 cleanInputString === formattedLiveCompareString;
 
               return (
                 <Card
-                  key={grade.id}
+                  key={grade.gradeId}
                   className="border border-slate-200/80 shadow-sm bg-white overflow-hidden rounded-xl"
                 >
                   <CardContent className="py-2 px-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 w-full text-slate-700">
                       <span
-                        className={`text-[10px] font-black py-0.5 rounded tracking-wide uppercase whitespace-nowrap shrink-0 w-24 inline-flex items-center justify-center ${getFormGradeTheme(
-                          grade.lookup,
-                        )}`}
+                        className="text-[10px] font-black py-0.5 rounded tracking-wide uppercase whitespace-nowrap shrink-0 w-24 inline-flex items-center justify-center"
+                        style={getPriceGradeBadgeStyle(grade.color)}
                       >
-                        {grade.label}
+                        {grade.name}
                       </span>
 
                       <div className="flex-1 flex items-center justify-end text-right">
@@ -235,7 +247,7 @@ function FuelPricingMobilePanel() {
                         maxLength={4}
                         value={cleanInputString}
                         onChange={(val) =>
-                          handlePriceValueChange(grade.id, val)
+                          handlePriceValueChange(grade.gradeId, val)
                         }
                       >
                         <InputOTPGroup className="bg-white">
@@ -286,37 +298,41 @@ function FuelPricingMobilePanel() {
             })}
 
             {/* ACTION BUTTONS */}
-            {dbLocation.availableGrades?.length > 0 && (
+            {(stationGrades.length > 0 || hasExistingSchedule) && (
               <div className="flex flex-col gap-2 w-full pt-2">
-                <Button
-                  type="button"
-                  onClick={handleOpenPublishNowConfirmation}
-                  className="w-full h-10 bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold rounded-xl transition-all shadow-md gap-1.5"
-                >
-                  <Save className="h-4 w-4" />
-                  Publish Now
-                </Button>
+                {stationGrades.length > 0 && (
+                  <>
+                    <Button
+                      type="button"
+                      onClick={handleOpenPublishNowConfirmation}
+                      className="w-full h-10 bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold rounded-xl transition-all shadow-md gap-1.5"
+                    >
+                      <Save className="h-4 w-4" />
+                      Publish Now
+                    </Button>
 
-                {hasExistingSchedule ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setIsEditScheduleOpen(true)}
-                    className="w-full h-10 border border-amber-300 hover:border-amber-500 hover:bg-amber-50 text-amber-700 text-xs font-bold rounded-xl transition-all shadow-sm gap-1.5 bg-white"
-                  >
-                    <Edit3 className="h-4 w-4 text-amber-600" />
-                    Edit Existing Schedule
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setIsSchedulePickerOpen(true)}
-                    className="w-full h-10 border border-slate-300 hover:border-sky-500 hover:bg-sky-50 text-slate-700 hover:text-sky-700 text-xs font-bold rounded-xl transition-all shadow-sm gap-1.5 bg-white"
-                  >
-                    <CalendarDays className="h-4 w-4 text-slate-500" />
-                    Schedule Update
-                  </Button>
+                    {hasExistingSchedule ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setIsEditScheduleOpen(true)}
+                        className="w-full h-10 border border-amber-300 hover:border-amber-500 hover:bg-amber-50 text-amber-700 text-xs font-bold rounded-xl transition-all shadow-sm gap-1.5 bg-white"
+                      >
+                        <Edit3 className="h-4 w-4 text-amber-600" />
+                        Edit Existing Schedule
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => setIsSchedulePickerOpen(true)}
+                        className="w-full h-10 border border-slate-300 hover:border-sky-500 hover:bg-sky-50 text-slate-700 hover:text-sky-700 text-xs font-bold rounded-xl transition-all shadow-sm gap-1.5 bg-white"
+                      >
+                        <CalendarDays className="h-4 w-4 text-slate-500" />
+                        Schedule Update
+                      </Button>
+                    )}
+                  </>
                 )}
 
                 {hasExistingSchedule && (
@@ -332,9 +348,22 @@ function FuelPricingMobilePanel() {
                 )}
               </div>
             )}
+            {user?.access?.fuelPricing?.manageFuelGrade && <ManagePricingGradesButton mobile />}
           </div>
         </div>
       )}
+
+      {!globalLoadingState && (!canUpdateFuelPricing || !dbLocation) && user?.access?.fuelPricing?.manageFuelGrade && (
+        <ManagePricingGradesButton mobile />
+      )}
+
+      <FuelPricingLogsDialog
+        isLogsOpen={isLogsOpen}
+        setIsLogsOpen={setIsLogsOpen}
+        selectedSite={selectedSite}
+        loadingLogs={loadingLogs}
+        historyLogPayload={historyLogPayload}
+      />
 
       <div>
         {/* STEP A: SCHEDULING CONFIGURATION DIALOG */}
@@ -443,19 +472,12 @@ function FuelPricingMobilePanel() {
 
             <div className="border border-slate-100 rounded-xl overflow-hidden bg-slate-50/50 p-1.5 space-y-1.5">
               {dbLocation &&
-                SORTED_DISPLAY_GRADES.map((grade) => {
-                  const isSellsGrade = dbLocation.availableGrades?.includes(
-                    grade.lookup,
-                  );
-                  if (!isSellsGrade) return null;
-
-                  const liveDataRecord = activePostgresPrices?.[grade.id];
+                stationGrades.map((grade) => {
+                  const liveDataRecord = activePostgresPrices?.[grade.gradeId];
                   const livePostgresVal = liveDataRecord?.price;
 
-                  const cleanInputString = prices[grade.id] || "";
-                  const formattedLiveCompareString = livePostgresVal
-                    ? String(livePostgresVal).replace(".", "")
-                    : "";
+                  const cleanInputString = prices[grade.gradeId] || "";
+                  const formattedLiveCompareString = toPriceDigits(livePostgresVal);
                   const isUnchangedValue =
                     cleanInputString !== "" &&
                     cleanInputString === formattedLiveCompareString;
@@ -467,13 +489,14 @@ function FuelPricingMobilePanel() {
 
                   return (
                     <div
-                      key={grade.id}
+                      key={grade.gradeId}
                       className="flex items-center justify-between py-1.5 px-2 text-[11px] bg-white rounded-xl border border-slate-200/60 shadow-sm"
                     >
                       <span
-                        className={`text-[9px] font-extrabold px-2 py-0.5 rounded tracking-wide uppercase shrink-0 ${getFormGradeTheme(grade.lookup)}`}
+                        className="text-[9px] font-extrabold px-2 py-0.5 rounded tracking-wide uppercase shrink-0"
+                        style={getPriceGradeBadgeStyle(grade.color)}
                       >
-                        {grade.label}
+                        {grade.name}
                       </span>
                       <div className="flex items-center gap-3 text-right">
                         <div>
@@ -577,30 +600,26 @@ function FuelPricingMobilePanel() {
 
               <div className="border border-slate-100 rounded-xl bg-slate-50/50 p-1.5 space-y-1.5 max-h-[220px] overflow-y-auto">
                 {dbLocation &&
-                  SORTED_DISPLAY_GRADES.map((grade) => {
-                    const isSellsGrade = dbLocation.availableGrades?.includes(
-                      grade.lookup,
-                    );
-                    if (!isSellsGrade) return null;
-
-                    const cleanEditInput = editScheduledPrices[grade.id] || "";
+                  stationGrades.map((grade) => {
+                    const cleanEditInput = editScheduledPrices[grade.gradeId] || "";
 
                     return (
                       <div
-                        key={grade.id}
+                        key={grade.gradeId}
                         className="flex items-center justify-between p-2 bg-white rounded-xl border border-slate-200/80 shadow-sm"
                       >
                         <span
-                          className={`text-[9px] font-extrabold px-2 py-0.5 rounded tracking-wide uppercase ${getFormGradeTheme(grade.lookup)}`}
+                          className="text-[9px] font-extrabold px-2 py-0.5 rounded tracking-wide uppercase"
+                          style={getPriceGradeBadgeStyle(grade.color)}
                         >
-                          {grade.label}
+                          {grade.name}
                         </span>
 
                         <InputOTP
                           maxLength={4}
                           value={cleanEditInput}
                           onChange={(val) =>
-                            handleEditPriceValueChange(grade.id, val)
+                            handleEditPriceValueChange(grade.gradeId, val)
                           }
                         >
                           <InputOTPGroup className="bg-white scale-75 origin-right">

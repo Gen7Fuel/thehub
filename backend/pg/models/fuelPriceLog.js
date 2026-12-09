@@ -7,13 +7,14 @@ const TABLE = "fuel_price_logs";
  * No updates or deletions allowed.
  * @param {Object} logData - { date, day, site, grade, price, old_price, image_url, infonet_image_url, posted_by }
  */
-const createLog = async (logData) => {
-  return getPg()(TABLE)
+const createLog = async (logData, db = getPg()) => {
+  return db(TABLE)
     .insert({
       date: logData.date,
       day: logData.day,
       site: logData.site,
       grade: logData.grade,
+      fuel_grade_id: logData.fuel_grade_id,
       price: logData.price,
       old_price: logData.old_price !== undefined ? logData.old_price : null, // 👈 Bound to the insertion row array
       image_url: logData.image_url || null,

@@ -1,38 +1,14 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner"; // or your preferred toast library
 import { isApiError } from "@/api/core/errors";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
-import type { FuelPricingSource } from "@/api/fuel-pricing/fuel-pricing.types";
+import { fuelPricingGradesService } from "@/api/fuel-pricing/fuel-pricing-grades.service";
+import type { FuelPricingLog, FuelPricingSource } from "@/api/fuel-pricing/fuel-pricing.types";
 
-export const SORTED_DISPLAY_GRADES = [
-  { id: "REG", label: "Regular", lookup: "Regular" },
-  { id: "MID", label: "Mid Grade", lookup: "Mid Grade" },
-  { id: "PNL", label: "Premium", lookup: "Premium" },
-  { id: "DSL", label: "Diesel", lookup: "Diesel" },
-  { id: "DYED", label: "Dyed Diesel", lookup: "Dyed Diesel" },
-  { id: "GAS-DYED", label: "Dyed Premium", lookup: "Dyed Premium" },
-];
-
-export const getFormGradeTheme = (grade: string) => {
-  switch (grade) {
-    case "Regular":
-      return "bg-green-500 text-white";
-    case "Premium":
-      return "bg-red-500 text-white";
-    case "Mid Grade":
-      return "bg-gradient-to-r from-green-500 to-red-500 text-white";
-    case "Diesel":
-      return "bg-amber-400 text-slate-900";
-    case "Dyed Diesel":
-      return "bg-red-800 text-white";
-    case "Dyed Premium":
-      return "bg-[#c6395c] text-white";
-    default:
-      return "bg-slate-600 text-white";
-  }
-};
+export const toPriceDigits = (price: number | null | undefined) =>
+  price == null ? "" : Number(price).toFixed(3).replace(".", "");
 
 export const formatStationTimestamp = (
   dateString: string | undefined,
@@ -137,6 +113,14 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
 
   const locationMongoId = dbLocation?._id;
   const stationTimeZone = dbLocation?.timezone;
+  const catalog = useQuery({
+    queryKey: ["fuel-pricing-grades", "price-entry"],
+    queryFn: fuelPricingGradesService.listForPricing,
+    enabled: !!canUpdateFuelPricing,
+  });
+  const stationGrades = useMemo(() => (catalog.data ?? []).filter(
+    (grade) => grade.active && dbLocation?.availableGradeIds?.includes(grade.gradeId),
+  ), [catalog.data, dbLocation]);
 
   // Query: Active Postgres Prices
   const {
@@ -164,7 +148,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
   // Derived Indicators
   const hasExistingSchedule = activePostgresPrices
     ? Object.values(activePostgresPrices).some(
-        (g: any) => g?.scheduled !== null,
+        (g: any) => !!g?.scheduled,
       )
     : false;
 
@@ -181,7 +165,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
     queryKey: ["fuel-pricing-history-logs", locationMongoId],
     queryFn: async () => {
       if (!locationMongoId) return null;
-      return fuelPricingService.getLogs(locationMongoId, selectedSite, source);
+      return fuelPricingService.getLogs<FuelPricingLog>(locationMongoId, selectedSite, source);
     },
     enabled: !!locationMongoId && isLogsOpen,
   });
@@ -193,32 +177,25 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
       const initialEditValues: Record<string, string> = {};
       let rawBackendScheduledDate: string | null = null;
 
-      SORTED_DISPLAY_GRADES.forEach((g) => {
-        const rawRecord = activePostgresPrices[g.id];
+      stationGrades.forEach(({ gradeId }) => {
+        const rawRecord = activePostgresPrices[gradeId];
         const livePriceVal =
           rawRecord && typeof rawRecord === "object"
             ? rawRecord.price
             : rawRecord;
 
-        initialFormValues[g.id] = livePriceVal
-          ? String(livePriceVal).replace(".", "")
-          : "";
+        initialFormValues[gradeId] = toPriceDigits(livePriceVal);
 
         if (
           rawRecord?.scheduled?.price !== undefined &&
           rawRecord?.scheduled?.price !== null
         ) {
-          initialEditValues[g.id] = String(rawRecord.scheduled.price).replace(
-            ".",
-            "",
-          );
+          initialEditValues[gradeId] = toPriceDigits(rawRecord.scheduled.price);
           if (rawRecord.scheduled.scheduledAt) {
             rawBackendScheduledDate = rawRecord.scheduled.scheduledAt;
           }
         } else {
-          initialEditValues[g.id] = livePriceVal
-            ? String(livePriceVal).replace(".", "")
-            : "";
+          initialEditValues[gradeId] = "";
         }
       });
 
@@ -234,7 +211,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
       setPrices({});
       setEditScheduledPrices({});
     }
-  }, [activePostgresPrices, activeScheduleTargetDate]);
+  }, [activePostgresPrices, activeScheduleTargetDate, stationGrades]);
 
   // Unified Mutation Architecture with Smart Notification Feedback
   const submitPricesMutation = useMutation({
@@ -375,10 +352,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
       toast.error("MongoDB context identification failed.");
       return false;
     }
-    const dynamicEntries = Object.values(targetPrices).filter(
-      (val) => val && val.length === 4,
-    );
-    if (dynamicEntries.length === 0) {
+    if (!stationGrades.some(({ gradeId }) => /^\d{4}$/.test(targetPrices[gradeId] ?? ""))) {
       toast.error("Please provide at least one complete 4-digit grade rate.");
       return false;
     }
@@ -393,6 +367,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
 
   const handleForwardScheduleToConfirmation = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validatePriceEntries()) return;
     if (!scheduledDateTime) {
       return toast.error("Please select a target date and time configuration.");
     }
@@ -402,9 +377,11 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
   };
 
   const handleExecuteConfirmedSubmission = () => {
+    if (!validatePriceEntries()) return;
     const parsedPricePayload: Record<string, number> = {};
-    Object.entries(prices).forEach(([gradeId, rawString]) => {
-      if (rawString && rawString.length === 4) {
+    stationGrades.forEach(({ gradeId }) => {
+      const rawString = prices[gradeId] ?? "";
+      if (/^\d{4}$/.test(rawString)) {
         parsedPricePayload[gradeId] = parseFloat(
           `${rawString.slice(0, 1)}.${rawString.slice(1)}`,
         );
@@ -431,8 +408,9 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
     }
 
     const parsedPricePayload: Record<string, number> = {};
-    Object.entries(editScheduledPrices).forEach(([gradeId, rawString]) => {
-      if (rawString && rawString.length === 4) {
+    stationGrades.forEach(({ gradeId }) => {
+      const rawString = editScheduledPrices[gradeId] ?? "";
+      if (/^\d{4}$/.test(rawString)) {
         parsedPricePayload[gradeId] = parseFloat(
           `${rawString.slice(0, 1)}.${rawString.slice(1)}`,
         );
@@ -456,7 +434,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
   };
 
   const globalLoadingState =
-    loadingMongo || (loadingPostgres && canUpdateFuelPricing);
+    loadingMongo || ((loadingPostgres || catalog.isLoading) && canUpdateFuelPricing);
 
   return {
     // States
@@ -480,6 +458,8 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
     // Data & Flags
     canUpdateFuelPricing,
     dbLocation,
+    stationGrades,
+    gradeCatalogError: catalog.isError,
     locationMongoId,
     stationTimeZone,
     activePostgresPrices,

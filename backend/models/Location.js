@@ -45,7 +45,9 @@ const locationSchema = new mongoose.Schema({
   province: { type: String, required: true },
   defaultFuelRack: { type: mongoose.Schema.Types.ObjectId, ref: "FuelRack" },
   defaultFuelCarrier: { type: mongoose.Schema.Types.ObjectId, ref: "FuelCarrier" },
+  // Legacy grade-name list. Pricing grade IDs are stored in availableGradeIds.
   availableGrades: [{ type: String, default: [] }],
+  availableGradeIds: [{ type: String, match: /^[A-Z0-9]+(?:-[A-Z0-9]+)*$/, maxlength: 32 }],
   gasBuddyStationId: { type: String, required: false },
   // Must exactly match this site's option text in GVM Unifi's pricing-modal
   // location dropdown (https://live.gvmunifi.com/pricing) — GVM's dropdown

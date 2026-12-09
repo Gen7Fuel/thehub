@@ -26,7 +26,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Building2, CheckCircle2 } from "lucide-react";
+import { Building2 } from "lucide-react";
 import { isApiError } from '@/api/core/errors';
 import { sitesApi } from '@/api/sites/sites.service';
 import { siteKeys } from '@/api/sites/sites.queries';
@@ -34,8 +34,6 @@ import { siteKeys } from '@/api/sites/sites.queries';
 export const Route = createFileRoute("/_navbarLayout/settings/sites/$id")({
   component: RouteComponent,
 });
-
-const ALL_GRADES = ["Regular", "Premium", "Mid Grade", "Diesel", "Dyed Diesel", "Dyed Premium"];
 
 const CANADIAN_PROVINCES = [
   "Alberta",
@@ -120,7 +118,6 @@ interface LocationForm {
   devices: PushoverDevice[];
   registers: Register[];
   storeHours: StoreHours;
-  availableGrades: string[];
 }
 
 function RouteComponent() {
@@ -175,7 +172,6 @@ function RouteComponent() {
     devices: [],
     registers: [],
     storeHours: DEFAULT_STORE_HOURS,
-    availableGrades: [],
   });
 
   useEffect(() => {
@@ -248,7 +244,6 @@ function RouteComponent() {
         storeHours: location.storeHours
           ? { ...DEFAULT_STORE_HOURS, ...location.storeHours }
           : DEFAULT_STORE_HOURS,
-        availableGrades: location.availableGrades || [],
       });
       setManagerEmails(location.managerEmails || []);
       setOtp(location.managerCode?.toString() || "");
@@ -506,22 +501,6 @@ function RouteComponent() {
         },
       },
     }));
-  };
-
-  // Inside your component:
-  const handleToggleGrade = (grade: string) => {
-    const currentGrades = [...(formData.availableGrades || [])];
-    if (currentGrades.includes(grade)) {
-      setFormData({
-        ...formData,
-        availableGrades: currentGrades.filter((g: string) => g !== grade),
-      });
-    } else {
-      setFormData({
-        ...formData,
-        availableGrades: [...currentGrades, grade],
-      });
-    }
   };
 
   if (!location)
@@ -846,42 +825,6 @@ function RouteComponent() {
                 <Button type="submit" disabled={loading} className="w-full">
                   {loading ? "Saving..." : "Save Changes"}
                 </Button>
-              </div>
-            </div>
-
-            {/* --- AVAILABLE GRADES FOR SELLING (ADMIN ONLY) --- */}
-            <div className="p-6 border rounded-xl bg-white shadow-sm space-y-3">
-              <h3 className="text-xs font-bold uppercase text-slate-400 tracking-widest">
-                Available Grades For Selling
-              </h3>
-              <div className="flex flex-wrap gap-x-6 gap-y-2 bg-slate-50/50 p-4 rounded-xl border border-slate-100">
-                {ALL_GRADES.map((grade: string) => {
-                  const isChecked = formData.availableGrades?.includes(grade);
-                  return (
-                    <label
-                      key={grade}
-                      className="flex items-center gap-2 cursor-pointer group select-none"
-                    >
-                      <div
-                        onClick={() => handleToggleGrade(grade)}
-                        className={`w-5 h-5 rounded border flex items-center justify-center transition-colors ${
-                          isChecked
-                            ? "bg-blue-600 border-blue-600"
-                            : "border-slate-300 bg-white group-hover:border-blue-400"
-                        }`}
-                      >
-                        {isChecked && (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-white" />
-                        )}
-                      </div>
-                      <span
-                        className={`text-sm font-semibold transition-colors ${isChecked ? "text-slate-900" : "text-slate-500"}`}
-                      >
-                        {grade}
-                      </span>
-                    </label>
-                  );
-                })}
               </div>
             </div>
 

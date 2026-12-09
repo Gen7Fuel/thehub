@@ -1,6 +1,9 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { cycleCountService } from '@/api/cycle-count/cycle-count.service';
 import { fuelPricingService } from '@/api/fuel-pricing/fuel-pricing.service';
+import type { FuelTickerStation } from '@/api/fuel-pricing/fuel-pricing.types';
+import { compareFuelTickerGrades } from '@/lib/fuelPriceDisplay';
+import { getPriceGradeBadgeStyle } from '@/lib/fuelPricingColor';
 import { cashSummaryService } from '@/api/cash-summary/cash-summary.service';
 import { dashboardService } from '@/api/dashboard/dashboard.service';
 import { useEffect, useState, useCallback, useMemo } from "react";
@@ -61,8 +64,9 @@ import { PasswordProtection } from "@/components/custom/PasswordProtection";
 import { AuditSummaryChart } from "@/components/custom/dashboard/auditCharts";
 import { stationAuditsService } from '@/api/station-audits/station-audits.service';
 import type { StationAuditSectionListReadModel } from '@/api/station-audits/station-audits.types';
-import { getGradeTheme } from "./fuel-pricing"; // Adjust relative path as needed
-import { ArrowDownRight, ArrowUpRight, Minus, Table2 } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, Car, Minus, Ship, Table2, Truck, Zap } from "lucide-react";
+
+const homeFuelGradeIcons = new Map([["PNL", Zap], ["DSL", Truck], ["DYED", Truck], ["GAS-DYED", Ship]]);
 
 // Define the dashboard route using TanStack Router
 export const Route = createFileRoute("/_navbarLayout/dashboard")({
@@ -142,19 +146,6 @@ interface TransactionData {
   transactions: number;
   visits: number;
   avgBasket: number;
-}
-
-// 1. Define interface for ticker data
-interface FuelGradePrice {
-  grade: string;
-  price: string;
-  updatedAt: string;
-}
-
-interface SiteTickerData {
-  stationName: string;
-  site: string;
-  grades: FuelGradePrice[];
 }
 
 // interface OperationalTiming {
@@ -510,7 +501,7 @@ function RouteComponent() {
   const [safeBalanceRaw, setSafeBalanceRaw] = useState<any[]>([]);
   const [auditStats, setAuditStats] = useState<StationAuditSectionListReadModel | null>(null);
 
-  const [allTickerData, setAllTickerData] = useState<SiteTickerData[]>([]);
+  const [allTickerData, setAllTickerData] = useState<FuelTickerStation[]>([]);
   const [loadingTicker, setLoadingTicker] = useState<boolean>(true);
 
   const [salesData, setSalesData] = useState<SalesData | null>(null);
@@ -1347,20 +1338,10 @@ function RouteComponent() {
     };
   }, []);
 
-  // 1. Direct order map using exact backend grade strings
-  const GRADE_ORDER: Record<string, number> = {
-    Regular: 1,
-    "Mid Grade": 2,
-    Premium: 3,
-    Diesel: 4,
-    "Dyed Diesel": 5,
-  };
-
-  // 2. Fetcher
   const fetchTickerData = useCallback(async () => {
     try {
       setLoadingTicker(true);
-      const data = await fuelPricingService.getTicker<any[]>('fuel-pricing.dashboard');
+      const data = await fuelPricingService.getTicker<FuelTickerStation[]>('fuel-pricing.dashboard');
       setAllTickerData(data || []);
     } catch (err) {
       console.error("Failed fetching pricing ticker:", err);
@@ -1383,11 +1364,7 @@ function RouteComponent() {
 
     if (!siteMatch?.grades) return [];
 
-    return [...siteMatch.grades].sort((a, b) => {
-      const orderA = GRADE_ORDER[a.grade] ?? 99;
-      const orderB = GRADE_ORDER[b.grade] ?? 99;
-      return orderA - orderB;
-    });
+    return [...siteMatch.grades].sort(compareFuelTickerGrades);
   }, [allTickerData, site]);
 
   const avgBasketStats = useMemo(() => {
@@ -2014,17 +1991,18 @@ function RouteComponent() {
                 </h2>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-flow-col md:auto-cols-fr gap-4">
                   {currentSiteGrades.map((item) => {
-                    const theme = getGradeTheme(item.grade);
-                    const IconComponent = theme.icon;
+                    const badge = getPriceGradeBadgeStyle(item.color ?? undefined);
+                    const IconComponent = homeFuelGradeIcons.get(item.marketGradeCode ?? "") ?? Car;
 
                     return (
                       <div
-                        key={item.grade}
-                        className={`bg-white rounded-xl shadow-sm border border-slate-100 p-4 flex items-center justify-between transition-all hover:shadow-md ${theme.light}`}
+                        key={item.gradeId ?? item.grade}
+                        className="bg-white rounded-xl shadow-sm border border-slate-100 p-4 flex items-center justify-between transition-all hover:shadow-md"
+                        style={{ backgroundColor: `color-mix(in srgb, ${badge.backgroundColor} 7%, white)` }}
                       >
-                        {/* Green-to-Red Gradient Badge for Mid Grade, Solid Colors for Others */}
                         <div
-                          className={`p-2.5 rounded-lg text-white ${theme.color} shrink-0 flex items-center justify-center shadow-sm`}
+                          className="p-2.5 rounded-lg shrink-0 flex items-center justify-center shadow-sm"
+                          style={badge}
                         >
                           <IconComponent className="w-5 h-5" />
                         </div>
@@ -2032,7 +2010,8 @@ function RouteComponent() {
                         {/* Price Details */}
                         <div className="text-right ml-3 min-w-0">
                           <span
-                            className={`text-xs font-semibold uppercase tracking-wider block truncate ${theme.label}`}
+                            className="text-xs font-semibold uppercase tracking-wider block truncate"
+                            style={{ color: `color-mix(in srgb, ${badge.backgroundColor} 45%, #0f172a)` }}
                           >
                             {item.grade}
                           </span>

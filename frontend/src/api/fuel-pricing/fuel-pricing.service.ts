@@ -86,9 +86,10 @@ export const fuelPricingService = {
     )
   },
 
-  checkPendingVerification<T = unknown>() {
+  checkPendingVerification<T = unknown>(locationId?: string) {
     return fuelPricingApi.checkPendingVerification<T>(
       verificationOptions('read', 'Pending fuel price receipt verification checked'),
+      locationId,
     )
   },
 

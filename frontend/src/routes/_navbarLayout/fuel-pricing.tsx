@@ -1,7 +1,8 @@
-import { useState, useEffect } from "react";
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { useState, useEffect, type CSSProperties } from "react";
+import { createFileRoute, Outlet, useChildMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
+import type { DashboardPricingGrade } from "@/api/fuel-pricing/fuel-pricing.types";
 import { useSite } from "@/context/SiteContext";
 import FuelPricingContext from "@/context/FuelPricingContext";
 import { Card, CardContent } from "@/components/ui/card";
@@ -20,6 +21,7 @@ import {
   Car,
   Zap,
   Truck,
+  Ship,
   Fuel,
   HelpCircle,
 } from "lucide-react";
@@ -28,74 +30,96 @@ export const Route = createFileRoute("/_navbarLayout/fuel-pricing")({
   component: FuelPricingDashboard,
 });
 
-const GRADES = [
-  { id: "REG", label: "Regular", lookup: "Regular" },
-  { id: "DSL", label: "Diesel", lookup: "Diesel" },
-  { id: "PNL", label: "Premium", lookup: "Premium" },
-  { id: "DYED", label: "Dyed Diesel", lookup: "Dyed Diesel" },
-  { id: "GAS-DYED", label: "Dyed Premium", lookup: "Dyed Premium" },
-];
+// export const getGradeTheme = (grade: string) => {
+//   switch (grade) {
+//     case "Regular":
+//       return {
+//         color: "bg-green-500",
+//         label: "text-green-700",
+//         border: "border-green-500",
+//         icon: Car,
+//         light: "bg-green-50/50",
+//       };
+//     case "Mid Grade":
+//       return {
+//         color: "bg-gradient-to-r from-green-500 to-red-500",
+//         label: "text-emerald-800",
+//         border: "border-emerald-500",
+//         icon: Car,
+//         light: "bg-emerald-50/30",
+//       };
+//     case "Premium":
+//       return {
+//         color: "bg-red-500",
+//         label: "text-red-700",
+//         border: "border-red-500",
+//         icon: Zap,
+//         light: "bg-red-50/50",
+//       };
+//     case "Diesel":
+//       return {
+//         color: "bg-amber-400",
+//         label: "text-amber-700",
+//         border: "border-amber-400",
+//         icon: Truck,
+//         light: "bg-amber-50/50",
+//       };
+//     case "Dyed Premium":
+//       return {
+//         color: "bg-[#c6395c]",
+//         label: "text-[#c6395c]",
+//         border: "border-[#c6395c]",
+//         icon: Truck,
+//         light: "bg-[#c6395c]/10",
+//       };
+//     case "Dyed Diesel":
+//       return {
+//         color: "bg-red-800",
+//         label: "text-red-950",
+//         border: "border-red-800",
+//         icon: Truck,
+//         light: "bg-red-50/30",
+//       };
+//     default:
+//       return {
+//         color: "bg-slate-600",
+//         label: "text-slate-700",
+//         border: "border-slate-600",
+//         icon: Car,
+//         light: "bg-slate-50",
+//       };
+//   }
+// };
 
-export const getGradeTheme = (grade: string) => {
-  switch (grade) {
-    case "Regular":
-      return {
-        color: "bg-green-500",
-        label: "text-green-700",
-        border: "border-green-500",
-        icon: Car,
-        light: "bg-green-50/50",
-      };
-    case "Mid Grade":
-      return {
-        color: "bg-gradient-to-r from-green-500 to-red-500",
-        label: "text-emerald-800",
-        border: "border-emerald-500",
-        icon: Car,
-        light: "bg-emerald-50/30",
-      };
-    case "Premium":
-      return {
-        color: "bg-red-500",
-        label: "text-red-700",
-        border: "border-red-500",
-        icon: Zap,
-        light: "bg-red-50/50",
-      };
-    case "Diesel":
-      return {
-        color: "bg-amber-400",
-        label: "text-amber-700",
-        border: "border-amber-400",
-        icon: Truck,
-        light: "bg-amber-50/50",
-      };
-    case "Dyed Premium":
-      return {
-        color: "bg-[#c6395c]",
-        label: "text-[#c6395c]",
-        border: "border-[#c6395c]",
-        icon: Truck,
-        light: "bg-[#c6395c]/10",
-      };
-    case "Dyed Diesel":
-      return {
-        color: "bg-red-800",
-        label: "text-red-950",
-        border: "border-red-800",
-        icon: Truck,
-        light: "bg-red-50/30",
-      };
+function getDashboardGradeIcon(marketGradeCode: string) {
+  switch (marketGradeCode) {
+    case "PNL":
+      return Zap;
+    case "DSL":
+    case "DYED":
+      return Truck;
+    case "GAS-DYED":
+      return Ship;
     default:
-      return {
-        color: "bg-slate-600",
-        label: "text-slate-700",
-        border: "border-slate-600",
-        icon: Car,
-        light: "bg-slate-50",
-      };
+      return Car;
   }
-};
+}
+
+function resolveGradeShades(color: string) {
+  const rgb = Number.parseInt(color.slice(1), 16);
+  const [red, green, blue] = [rgb >> 16, (rgb >> 8) & 255, rgb & 255].map((channel) => {
+    const srgb = channel / 255;
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+  });
+  const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+
+  return {
+    light: `color-mix(in srgb, ${color} 7%, white)`,
+    selectedInk: luminance > 0.179 ? "#000" : "#fff",
+    border: `color-mix(in srgb, ${color} 34%, white)`,
+    ink: `color-mix(in srgb, ${color} 30%, #0f172a)`,
+  };
+}
 
 // const suggestedPriceDefinitions = [
 //   { label: "MBP Margin", description: "Target base margin applied directly over the landed costs to get the Suggested Price." },
@@ -116,13 +140,17 @@ const marketPriceDefinitions = [
 ];
 
 function FuelPricingDashboard() {
+  const managingGrades = useChildMatches({
+    select: matches => matches.some(match => match.routeId === "/_navbarLayout/fuel-pricing/manageGrades"),
+  });
   const [selectedCso, setSelectedCso] = useState<string>("");
-  const [selectedGrade, setSelectedGrade] = useState<string>("REG");
+  const [selectedGradeId, setSelectedGradeId] = useState("");
 
   const { setSelectedSite } = useSite();
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ["fuel-pricing-matrix"],
+    enabled: !managingGrades,
     queryFn: async () => {
       const localSystemDate = new Date();
       const yyyy = localSystemDate.getFullYear();
@@ -139,6 +167,9 @@ function FuelPricingDashboard() {
   //   (station: any) => station.stationName !== "Test Lab",
   // );
   const pricingData = data?.pricingData || {};
+  const dashboardGrades: DashboardPricingGrade[] = data?.dashboardGrades ?? [];
+  const desktopGradeColumns = Math.max(1, Math.min(dashboardGrades.length, 10));
+  const compactGradeCards = desktopGradeColumns > 6;
 
   // 3. Keep site context perfectly synchronized on initial render
   useEffect(() => {
@@ -156,8 +187,20 @@ function FuelPricingDashboard() {
     },
     {},
   );
-  const activeGradesAtStation = Object.keys(currentStationData);
-  const currentGradeData = currentStationData[selectedGrade];
+  const availableGrades = dashboardGrades.filter(
+    (grade) => currentStationData[grade.marketGradeCode] !== undefined,
+  );
+  const selectedGrade = availableGrades.find((grade) => grade.gradeId === selectedGradeId) ?? availableGrades[0];
+  const currentGradeData = selectedGrade ? currentStationData[selectedGrade.marketGradeCode] : undefined;
+  const pricingContext = { selectedCso, recommendedPrices };
+
+  if (managingGrades) {
+    return (
+      <FuelPricingContext.Provider value={pricingContext}>
+        <Outlet />
+      </FuelPricingContext.Provider>
+    );
+  }
 
   if (isLoading) {
     return (
@@ -458,7 +501,7 @@ function FuelPricingDashboard() {
     //     style={{ gridTemplateColumns: "minmax(0, 1fr) 380px" }}
     //   >
     //     <div className="min-w-0 p-6 border-r border-slate-200 flex flex-col space-y-5 overflow-hidden">
-    <FuelPricingContext.Provider value={{ selectedCso, recommendedPrices }}>
+    <FuelPricingContext.Provider value={pricingContext}>
       <div
         className="grid h-full w-full bg-[#f8fafc] overflow-hidden"
         /* Adjusted from 380px to 440px for better tablet usability */
@@ -466,43 +509,52 @@ function FuelPricingDashboard() {
       >
         <div className="min-w-0 p-6 border-r border-slate-200 flex flex-col space-y-5 overflow-hidden">
           {/* TOP: HORIZONTAL GRADE SELECTOR ROW */}
-          <div className="grid grid-cols-2 gap-4 w-full sm:grid-cols-3 xl:grid-cols-5">
-            {GRADES.map((grade) => {
-              const isAvailable = activeGradesAtStation.includes(grade.id);
-              const isSelected = selectedGrade === grade.id;
-              const theme = getGradeTheme(grade.lookup);
-              const IconComponent = theme.icon;
+          <div
+            className={`grid w-full grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-[repeat(var(--grade-columns),minmax(0,1fr))] ${compactGradeCards ? "xl:gap-2" : ""}`}
+            style={{ "--grade-columns": desktopGradeColumns } as CSSProperties}
+          >
+            {dashboardGrades.map((grade) => {
+              const isAvailable = currentStationData[grade.marketGradeCode] !== undefined;
+              const isSelected = selectedGrade?.gradeId === grade.gradeId;
+              const shades = resolveGradeShades(grade.color);
+              const IconComponent = getDashboardGradeIcon(grade.marketGradeCode);
 
               return (
                 <button
-                  key={grade.id}
-                  onClick={() => isAvailable && setSelectedGrade(grade.id)}
+                  key={grade.gradeId}
+                  onClick={() => setSelectedGradeId(grade.gradeId)}
                   disabled={!isAvailable}
-                  className={`p-4 rounded-xl border text-left transition-all duration-200 flex items-start justify-between relative overflow-hidden ${
+                  aria-pressed={isSelected}
+                  style={isAvailable ? {
+                    backgroundColor: isSelected ? grade.color : shades.light,
+                    borderColor: isSelected ? grade.color : shades.border,
+                    color: isSelected ? shades.selectedInk : shades.ink,
+                  } : undefined}
+                  className={`min-w-0 p-4 rounded-xl border text-left transition-all duration-200 flex items-start justify-between relative overflow-hidden ${compactGradeCards ? "xl:flex-col xl:p-2" : ""} ${
                     isSelected
-                      ? `${theme.color} text-white border-transparent shadow-md transform scale-[1.01]`
+                      ? "shadow-md transform scale-[1.01]"
                       : isAvailable
-                        ? "bg-white border-slate-200 hover:border-slate-300 text-slate-700"
+                        ? "hover:shadow-sm"
                         : "bg-slate-100 border-slate-200 opacity-40 cursor-not-allowed text-slate-400"
                   }`}
                 >
-                  <div className="z-10">
+                  <div className="z-10 min-w-0 break-words">
                     <div
-                      className={`text-[10px] font-bold uppercase tracking-wider ${isSelected ? "text-white/80" : "text-slate-400"}`}
+                      className="text-[10px] font-bold uppercase tracking-wider opacity-75"
                     >
                       Grade Configuration
                     </div>
-                    <div className="text-xl font-black mt-0.5">
-                      {grade.label}
+                    <div className={`text-xl font-black mt-0.5 ${compactGradeCards ? "xl:text-sm" : ""}`}>
+                      {grade.name}
                     </div>
                     <div
-                      className={`text-[10px] mt-2 font-semibold tracking-wide ${isSelected ? "text-white/90" : theme.label}`}
+                      className="text-[10px] mt-2 font-semibold tracking-wide"
                     >
                       {isAvailable ? "● Grade Available" : "✕ Not Available"}
                     </div>
                   </div>
                   <IconComponent
-                    className={`w-8 h-8 shrink-0 mt-1 opacity-25 ${isSelected ? "text-white" : theme.label}`}
+                    className={`w-8 h-8 shrink-0 mt-1 opacity-40 ${compactGradeCards ? "xl:mt-2 xl:size-4" : ""}`}
                   />
                 </button>
               );
@@ -526,12 +578,11 @@ function FuelPricingDashboard() {
                       setSelectedSite(station.site ?? station.stationName); // 4. Update global site context when clicked
                       const targetStationData =
                         pricingData[station.csoCode] || {};
-                      const available = Object.keys(targetStationData);
-                      if (
-                        available.length > 0 &&
-                        !available.includes(selectedGrade)
-                      ) {
-                        setSelectedGrade(available[0]);
+                      if (!selectedGrade || targetStationData[selectedGrade.marketGradeCode] === undefined) {
+                        const firstAvailable = dashboardGrades.find(
+                          (grade) => targetStationData[grade.marketGradeCode] !== undefined,
+                        );
+                        setSelectedGradeId(firstAvailable?.gradeId ?? "");
                       }
                     }}
                     className={`p-2.5 rounded-xl border text-left transition-all duration-150 flex flex-col space-y-1 relative group ${
@@ -566,9 +617,9 @@ function FuelPricingDashboard() {
                       Grade Context Warning
                     </p>
                     <p className="text-[11px] max-w-md text-amber-700 leading-relaxed">
-                      Kindly change the grade to view data. This specific fuel
-                      grade configuration is not available for this individual
-                      station interface.
+                      {dashboardGrades.length === 0
+                        ? "No active grades are configured for the pricing dashboard."
+                        : "No dashboard grade has pricing data for this station."}
                     </p>
                   </CardContent>
                 </Card>
@@ -606,7 +657,7 @@ function FuelPricingDashboard() {
                       current={currentGradeData.metrics.recPrice}
                       yesterday={currentGradeData.metrics.recPrice}
                       isSuggested
-                      selectedGrade={selectedGrade}
+                      gradeColor={selectedGrade?.color}
                       lowMarketPrice={currentGradeData.metrics.low}
                       landedCost={currentGradeData.metrics.landedCost}
                       priceExplanation={
@@ -640,7 +691,7 @@ function FuelPricingDashboard() {
                       today={currentGradeData.metrics.recPrice}
                       isSuggested
                       isTomorrow
-                      selectedGrade={selectedGrade}
+                      gradeColor={selectedGrade?.color}
                       lowMarketPrice={currentGradeData.metrics.low}
                       landedCost={
                         currentGradeData.metrics.tomorrowLandedCost ||
@@ -743,7 +794,7 @@ function MetricCard({
   isSuggested,
   // lowMarketPrice,
   landedCost,
-  selectedGrade,
+  gradeColor,
   variant,
   tooltipContent,
   priceExplanation,
@@ -757,7 +808,7 @@ function MetricCard({
   lowMarketPrice?: number;
   landedCost?: number;
   rackPrice?: number;
-  selectedGrade?: string;
+  gradeColor?: string;
   variant?: "landed" | "rack" | "market";
   tooltipContent?: TooltipItem[];
   priceExplanation?: string;
@@ -819,10 +870,6 @@ function MetricCard({
         ? ((recPriceVal - landedCostVal) / landedCostVal) * 100
         : 0;
 
-    const gradeLookup =
-      GRADES.find((g) => g.id === selectedGrade)?.lookup || "Regular";
-    const gradeTheme = getGradeTheme(gradeLookup);
-
     const dynamicSuggestedTooltip = [
       {
         label: "Price Explanation",
@@ -851,9 +898,11 @@ function MetricCard({
         min-h-[92px]
         h-[110px]
         overflow-visible
-        ${gradeTheme.border}
-        ${gradeTheme.light}
       `}
+        style={gradeColor ? {
+          borderColor: gradeColor,
+          backgroundColor: resolveGradeShades(gradeColor).light,
+        } : undefined}
       >
         <CardContent className="h-full pt-2.5 pb-2.5 px-3 flex flex-col justify-between bg-transparent space-y-0 overflow-visible">
           <div className="flex items-center justify-between w-full overflow-visible">
