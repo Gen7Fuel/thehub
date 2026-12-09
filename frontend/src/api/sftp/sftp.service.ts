@@ -1,5 +1,5 @@
 import type { RequestOptions } from '@/api/core/types'
-import { sftpApi } from './sftp.api'
+import { sftpApi, type ManualShiftUpload } from './sftp.api'
 
 const read = (source: string, resourceType: string, message: string, signal?: AbortSignal): RequestOptions => ({
   signal,
@@ -7,6 +7,17 @@ const read = (source: string, resourceType: string, message: string, signal?: Ab
 })
 
 export const sftpService = {
+  addManualShift(upload: ManualShiftUpload) {
+    return sftpApi.addManualShift(upload, {
+      permission: 'accounting.sftp.addManual',
+      actionContext: {
+        action: upload.confirmedId ? 'update' : 'create',
+        resourceType: 'cash-summary-shift',
+        source: 'sftp.manual-shift',
+        message: `Manual Bulloch shift import for ${upload.site}`,
+      },
+    })
+  },
   listFiles<T = { files: unknown[] }>(site: string, type: 'sft' | 'br', signal?: AbortSignal) {
     return sftpApi.list<T>(site, type, read('sftp.files', 'sftp-file', `SFTP ${type.toUpperCase()} files viewed for ${site}`, signal))
   },

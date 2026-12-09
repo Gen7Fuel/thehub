@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
+  post: vi.fn(),
 }))
 
 vi.mock('@/api/core/clients', () => ({ apiClient: mocks }))
@@ -42,6 +43,25 @@ describe('sftpService request metadata', () => {
       headers: expect.objectContaining({
         'X-Action-Source': 'sftp.shift-summary',
         'X-Action-Resource': 'sftp-shift-summary',
+      }),
+    }))
+  })
+
+  it('sends the SFT text and confirmation with the manual import permission', async () => {
+    const upload = {
+      site: 'Rankin',
+      filename: 'SFT 202612090030 00000000000 0000021678.sft',
+      content: 'Total Sales 125.50',
+      confirmedId: '507f1f77bcf86cd799439011',
+    }
+    const summary = { status: 'updated', site: 'Rankin', shiftNumber: '0000021678', businessDate: '2026-12-09', totalSales: 125.5 }
+    mocks.post.mockResolvedValueOnce({ data: summary })
+
+    await expect(sftpService.addManualShift(upload)).resolves.toEqual(summary)
+    expect(mocks.post).toHaveBeenCalledWith('/sftp/manual-shift', upload, expect.objectContaining({
+      headers: expect.objectContaining({
+        'X-Required-Permission': 'accounting.sftp.addManual',
+        'X-Action-Type': 'update',
       }),
     }))
   })
