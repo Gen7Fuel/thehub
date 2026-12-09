@@ -1919,7 +1919,13 @@ router.get('/payouts-check', async (req, res) => {
 
     const [shiftAgg] = await CashSummary.aggregate([
       { $match: { site, businessDate } },
-      { $group: { _id: null, total: { $sum: { $ifNull: ['$payouts', 0] } } } },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: { $ifNull: ['$payouts', 0] } },
+          lotteryTotal: { $sum: { $ifNull: ['$lottoPayout', 0] } },
+        },
+      },
     ])
 
     let payablesTotal = 0
@@ -1931,7 +1937,8 @@ router.get('/payouts-check', async (req, res) => {
       payablesTotal = payableAgg?.total ?? 0
     }
 
-    const shiftsPayoutsTotal = shiftAgg?.total ?? 0
+    const lotteryPayouts = location?.sellsLottery ? (shiftAgg?.lotteryTotal ?? 0) : 0
+    const shiftsPayoutsTotal = (shiftAgg?.total ?? 0) - lotteryPayouts
     const match = Math.round(shiftsPayoutsTotal * 100) === Math.round(payablesTotal * 100)
 
     res.json({ shiftsPayoutsTotal, payablesTotal, match })
