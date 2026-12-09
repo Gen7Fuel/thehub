@@ -18,6 +18,7 @@ const { parseSftReport } = require('../utils/parseSftReport')
 const { dateFromYMDLocal } = require('../utils/dateUtils')
 const { emailQueue } = require('../queues/emailQueue')
 const { generateCashSummaryPdf } = require('../utils/cashSummaryPdf')
+const { usesLotteryAdjustedTotals } = require('../utils/cashSummaryLotteryAdjustments')
 const { generateEodReportPdf } = require('../utils/eodReport');
 const { generateChickenDelightEodReportPdf } = require('../utils/eodCDReportWavers');
 const { logChange } = require('../middleware/changeLogger')
@@ -304,9 +305,8 @@ router.get('/over-short', async (req, res) => {
     const { site, from, to } = req.query; // Extract from/to for date range filtering
     if (!site) return res.status(400).json({ error: 'site is required' });
 
-    // 1️⃣ Check if site sells lottery
     const location = await Location.findOne({ site }).lean();
-    const sellsLottery = location?.sellsLottery || false;
+    const useLotteryAdjustment = usesLotteryAdjustedTotals(site);
     const csoCode = location?.csoCode;
 
     // const end = new Date();
@@ -376,7 +376,7 @@ router.get('/over-short', async (req, res) => {
 
     // 5️⃣ Fetch Lottery docs if applicable
     let lotteryMap = {};
-    if (sellsLottery) {
+    if (useLotteryAdjustment) {
       const lotteryDocs = await Lottery.find({
         site,
         date: {
@@ -438,9 +438,7 @@ router.get('/over-short', async (req, res) => {
       // B. Calculate Adjusted Reported Cash (Expected)
       let adjustedReported = totals.report_canadian_cash;
 
-      const isManitoba = ['Wavers West', 'Wavers East', 'Sioux Valley'].includes(site);
-
-      if (sellsLottery && lotteryMap[dateStr] && !isManitoba) {
+      if (lotteryMap[dateStr]) {
         const lotto = lotteryMap[dateStr];
 
         const onlineOverShort = (totals.shiftOnlineTotal || 0) - (
