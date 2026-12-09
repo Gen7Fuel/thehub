@@ -4,7 +4,15 @@ const legacyNames = {
   DSL: 'Diesel', DYED: 'Dyed Diesel', 'GAS-DYED': 'Dyed Premium',
 };
 
-const getCatalog = (db) => db('fuel_pricing_grades').select('grade_id', 'name', 'color', 'legacy_code', 'active');
+const getCatalog = (db) => db('fuel_pricing_grades')
+  .select('grade_id', 'name', 'color', 'legacy_code', 'active', 'sort_order')
+  .orderBy(['sort_order', 'name', 'grade_id']);
+
+function orderVerificationGrades(grades, catalog) {
+  const positions = new Map(catalog.map(({ grade_id }, index) => [grade_id, index]));
+  const position = ({ gradeId }) => positions.get(gradeId) ?? catalog.length;
+  return [...grades].sort((left, right) => position(left) - position(right));
+}
 const lockCatalogOrder = (trx) => trx.raw('select pg_advisory_xact_lock(hashtext(?), 0)', ['fuel-pricing-grade-order']);
 const legacyPriceGrade = (grade) => legacyNames[grade.legacy_code] ?? grade.grade_id;
 
@@ -35,4 +43,4 @@ async function adoptLegacyCurrentPrices(trx, site, grades) {
   }
 }
 
-module.exports = { getCatalog, lockCatalogOrder, legacyPriceGrade, resolvePriceGrade, validPrices, assignedGrades, adoptLegacyCurrentPrices };
+module.exports = { getCatalog, orderVerificationGrades, lockCatalogOrder, legacyPriceGrade, resolvePriceGrade, validPrices, assignedGrades, adoptLegacyCurrentPrices };

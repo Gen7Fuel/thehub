@@ -16,9 +16,8 @@ const { calculateCustomRecPrice } = require("../../utils/fuelPriceRecLogic");
 const {
   executeRetailPriceUpdate,
 } = require("../../services/pricingCoreService");
-const { SITES_WITHOUT_INFONET } = require("../../services/pricingCoreService");
 const {
-  getCatalog, assignedGrades, validPrices, legacyPriceGrade, resolvePriceGrade, adoptLegacyCurrentPrices,
+  getCatalog, orderVerificationGrades, assignedGrades, validPrices, legacyPriceGrade, resolvePriceGrade, adoptLegacyCurrentPrices,
 } = require("../../services/retailPriceGrades");
 // Import your custom model layer functions to keep routes lean
 const currentPriceModel = require("../../pg/models/fuelCurrentPrice");
@@ -45,18 +44,7 @@ const getFuelPriceAuditRows = (db, locationId) =>
 const requestSource = (req, fallback) =>
   req.headers["x-action-source"] || fallback;
 
-const verificationLocations = (email) => ({ $or: [{ email }, { managerEmails: email }] });
-
-function pendingFuelPriceLogs(db, sites) {
-  return db("fuel_price_logs")
-    .whereIn("site", sites)
-    .andWhere(builder => {
-      builder.whereNull("image_url").orWhere(infoNet => {
-        infoNet.whereNotIn("site", SITES_WITHOUT_INFONET).whereNull("infonet_image_url");
-      });
-    })
-    .where("created_at", ">=", db.raw("NOW() - INTERVAL '6 hours'"));
-}
+const { requiresInfonet, hasRequiredReceipts, verificationLocations, pendingFuelPriceLogs } = require("../../services/fuelPriceReceiptPolicy");
 
 // GVM Unifi's five price-field labels, keyed by legacy market code.
 // Unlike GasBuddy, GVM wants all five grades — no DYED skip.
@@ -545,8 +533,13 @@ router.get("/prices-ticker", async (req, res) => {
         groupedTickerData[resolvedStationName] = [];
       }
 
+      const grade = resolvePriceGrade(row, catalog);
       groupedTickerData[resolvedStationName].push({
-        grade: resolvePriceGrade(row, catalog)?.name ?? row.grade,
+        grade: grade?.name ?? row.grade,
+        gradeId: grade?.grade_id ?? row.fuel_grade_id ?? null,
+        marketGradeCode: grade?.legacy_code ?? null,
+        color: grade?.color ?? null,
+        sortOrder: grade?.sort_order ?? null,
         price: parseFloat(row.price).toFixed(3),
         updatedAt: row.updated_at,
       });
@@ -712,10 +705,10 @@ router.get("/check-pending-verification", async (req, res) => {
         stationName: locationDoc.stationName,
         site: locationDoc.site,
         locationId: locationMongoId,
-        changedGrades: [...changed.values()],
-        unchangedGrades,
+        changedGrades: orderVerificationGrades(changed.values(), catalog),
+        unchangedGrades: orderVerificationGrades(unchangedGrades, catalog),
         hasStructuralChanges: true,
-        hasInfonet: !SITES_WITHOUT_INFONET.includes(locationMongoId),
+        hasInfonet: requiresInfonet(locationMongoId),
       },
     });
   } catch (err) {
@@ -950,14 +943,13 @@ router.put("/verify-price-receipt", async (req, res) => {
   const { locationId, filename, infonetFilename } = req.body;
 
   // 1. Determine if this site uses an InfoNet terminal dynamically
-  const hasInfonet = !SITES_WITHOUT_INFONET.includes(String(locationId));
+  const hasInfonet = requiresInfonet(locationId);
 
   // 2. Adjust standard parameter validations
   if (
     !userEmail ||
     !locationId ||
-    !filename ||
-    (hasInfonet && !infonetFilename)
+    !hasRequiredReceipts(locationId, filename, infonetFilename)
   ) {
     return res
       .status(400)

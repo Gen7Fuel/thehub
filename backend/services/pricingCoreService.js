@@ -16,7 +16,7 @@ const { getCatalog, assignedGrades, legacyPriceGrade, adoptLegacyCurrentPrices }
 
 // --- GLOBAL ROUTE EXCEPTIONS CONFIGURATION ---
 // Add the specific location IDs (Mongo ID strings) that do not possess physical InfoNet terminal layers
-export const SITES_WITHOUT_INFONET = ["687aa45d0d4d01e74f0b0e9e"];
+const { requiresInfonet } = require("./fuelPriceReceiptPolicy");
 
 export async function executeRetailPriceUpdate({
   locationId,
@@ -38,7 +38,7 @@ export async function executeRetailPriceUpdate({
   const locationDoc = await Location.findById(locationId);
   if (!locationDoc) throw new Error("Target location context not found.");
 
-  const hasInfonet = !SITES_WITHOUT_INFONET.includes(locationId);
+  const hasInfonet = requiresInfonet(locationId);
   const criticalEmails = [
     locationDoc.email,
     ...(locationDoc.managerEmails || []),

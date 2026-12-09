@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, type CSSProperties } from "react";
 import { createFileRoute, Outlet, useChildMatches } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
@@ -168,6 +168,8 @@ function FuelPricingDashboard() {
   // );
   const pricingData = data?.pricingData || {};
   const dashboardGrades: DashboardPricingGrade[] = data?.dashboardGrades ?? [];
+  const desktopGradeColumns = Math.max(1, Math.min(dashboardGrades.length, 10));
+  const compactGradeCards = desktopGradeColumns > 6;
 
   // 3. Keep site context perfectly synchronized on initial render
   useEffect(() => {
@@ -507,7 +509,10 @@ function FuelPricingDashboard() {
       >
         <div className="min-w-0 p-6 border-r border-slate-200 flex flex-col space-y-5 overflow-hidden">
           {/* TOP: HORIZONTAL GRADE SELECTOR ROW */}
-          <div className="grid grid-cols-2 gap-4 w-full sm:grid-cols-3 xl:grid-cols-5">
+          <div
+            className={`grid w-full grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-[repeat(var(--grade-columns),minmax(0,1fr))] ${compactGradeCards ? "xl:gap-2" : ""}`}
+            style={{ "--grade-columns": desktopGradeColumns } as CSSProperties}
+          >
             {dashboardGrades.map((grade) => {
               const isAvailable = currentStationData[grade.marketGradeCode] !== undefined;
               const isSelected = selectedGrade?.gradeId === grade.gradeId;
@@ -525,7 +530,7 @@ function FuelPricingDashboard() {
                     borderColor: isSelected ? grade.color : shades.border,
                     color: isSelected ? shades.selectedInk : shades.ink,
                   } : undefined}
-                  className={`p-4 rounded-xl border text-left transition-all duration-200 flex items-start justify-between relative overflow-hidden ${
+                  className={`min-w-0 p-4 rounded-xl border text-left transition-all duration-200 flex items-start justify-between relative overflow-hidden ${compactGradeCards ? "xl:flex-col xl:p-2" : ""} ${
                     isSelected
                       ? "shadow-md transform scale-[1.01]"
                       : isAvailable
@@ -533,13 +538,13 @@ function FuelPricingDashboard() {
                         : "bg-slate-100 border-slate-200 opacity-40 cursor-not-allowed text-slate-400"
                   }`}
                 >
-                  <div className="z-10">
+                  <div className="z-10 min-w-0 break-words">
                     <div
                       className="text-[10px] font-bold uppercase tracking-wider opacity-75"
                     >
                       Grade Configuration
                     </div>
-                    <div className="text-xl font-black mt-0.5">
+                    <div className={`text-xl font-black mt-0.5 ${compactGradeCards ? "xl:text-sm" : ""}`}>
                       {grade.name}
                     </div>
                     <div
@@ -549,7 +554,7 @@ function FuelPricingDashboard() {
                     </div>
                   </div>
                   <IconComponent
-                    className="w-8 h-8 shrink-0 mt-1 opacity-40"
+                    className={`w-8 h-8 shrink-0 mt-1 opacity-40 ${compactGradeCards ? "xl:mt-2 xl:size-4" : ""}`}
                   />
                 </button>
               );

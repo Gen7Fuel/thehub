@@ -84,3 +84,19 @@ export interface DashboardPricingGrade {
   name: string
   color: string
 }
+
+export interface FuelTickerGrade {
+  grade: string
+  gradeId?: string | null
+  marketGradeCode?: string | null
+  color?: string | null
+  sortOrder?: number | null
+  price: string
+  updatedAt: string
+}
+
+export interface FuelTickerStation {
+  stationName: string
+  site?: string
+  grades: FuelTickerGrade[]
+}
