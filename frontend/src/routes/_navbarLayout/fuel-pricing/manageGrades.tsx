@@ -5,11 +5,8 @@ import { ArrowLeft, GripVertical, Plus } from 'lucide-react'
 import { DndContext, KeyboardSensor, PointerSensor, TouchSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import {
-  fuelPricingGradesApi,
-  type PricingGrade,
-  type PricingGradeInput,
-} from '@/api/fuel-pricing/fuel-pricing-grades.api'
+import { fuelPricingGradesService } from '@/api/fuel-pricing/fuel-pricing-grades.service'
+import type { PricingGrade, PricingGradeInput } from '@/api/fuel-pricing/fuel-pricing.types'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -39,14 +36,14 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
   const [tab, setTab] = useState('grades')
   const [selectedGradeId, setSelectedGradeId] = useState('')
   const [editor, setEditor] = useState<{ grade?: PricingGrade } | null>(null)
-  const grades = useQuery({ queryKey: gradesKey, queryFn: fuelPricingGradesApi.list })
+  const grades = useQuery({ queryKey: gradesKey, queryFn: fuelPricingGradesService.list })
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
   const reorder = useMutation({
-    mutationFn: (orderedGrades: PricingGrade[]) => fuelPricingGradesApi.reorder(orderedGrades.map(grade => grade.gradeId)),
+    mutationFn: (orderedGrades: PricingGrade[]) => fuelPricingGradesService.reorder(orderedGrades.map(grade => grade.gradeId)),
     onSuccess: async (orderedGrades) => {
       queryClient.setQueryData(gradesKey, orderedGrades)
       await Promise.all([
@@ -58,12 +55,12 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
   })
   const displayedGrades = reorder.isPending ? (reorder.variables ?? grades.data ?? []) : (grades.data ?? [])
   const storeQueryKey = [...storesKey, user?.id]
-  const stores = useQuery({ queryKey: storeQueryKey, queryFn: fuelPricingGradesApi.stores, enabled: tab === 'manage' })
+  const stores = useQuery({ queryKey: storeQueryKey, queryFn: fuelPricingGradesService.stores, enabled: tab === 'manage' })
   const activeGrades = (grades.data ?? []).filter(grade => grade.active)
   const selectedGrade = activeGrades.find(grade => grade.gradeId === selectedGradeId) ?? activeGrades[0]
   const save = useMutation({
     mutationFn: ({ gradeId, fields }: { gradeId?: string; fields: PricingGradeInput }) =>
-      gradeId ? fuelPricingGradesApi.update(gradeId, fields) : fuelPricingGradesApi.create(fields),
+      gradeId ? fuelPricingGradesService.update(gradeId, fields) : fuelPricingGradesService.create(fields),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: gradesKey }),
@@ -75,7 +72,7 @@ function ManageGradesPage({ backTo }: { backTo: '/fuel-pricing-mobile' | '/fuel-
   })
   const assignment = useMutation({
     mutationFn: ({ storeId, gradeId, linked }: { storeId: string; gradeId: string; linked: boolean }) =>
-      fuelPricingGradesApi.setAssignment(storeId, gradeId, linked),
+      fuelPricingGradesService.setAssignment(storeId, gradeId, linked),
     onSuccess: (store) => {
       queryClient.setQueryData<typeof stores.data>(storeQueryKey, current =>
         current?.map(item => item._id === store._id ? store : item))

@@ -100,3 +100,25 @@ export interface FuelTickerStation {
   site?: string
   grades: FuelTickerGrade[]
 }
+export interface PricingGradeInput {
+  name: string
+  shortName: string
+  color: string
+  active: boolean
+  dashboardVisibility: boolean
+}
+
+export interface PricingGrade extends PricingGradeInput {
+  gradeId: string
+  marketGradeCode: string | null
+  sortOrder: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PricingGradeStore {
+  _id: string
+  stationName: string
+  site?: string
+  availableGradeIds?: string[]
+}

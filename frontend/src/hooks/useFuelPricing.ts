@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner"; // or your preferred toast library
 import { isApiError } from "@/api/core/errors";
 import { fuelPricingService } from "@/api/fuel-pricing/fuel-pricing.service";
-import { fuelPricingGradesApi } from "@/api/fuel-pricing/fuel-pricing-grades.api";
+import { fuelPricingGradesService } from "@/api/fuel-pricing/fuel-pricing-grades.service";
 import type { FuelPricingLog, FuelPricingSource } from "@/api/fuel-pricing/fuel-pricing.types";
 
 export const toPriceDigits = (price: number | null | undefined) =>
@@ -115,7 +115,7 @@ export function useFuelPricing({ user, selectedSite, source }: UseFuelPricingOpt
   const stationTimeZone = dbLocation?.timezone;
   const catalog = useQuery({
     queryKey: ["fuel-pricing-grades", "price-entry"],
-    queryFn: fuelPricingGradesApi.listForPricing,
+    queryFn: fuelPricingGradesService.listForPricing,
     enabled: !!canUpdateFuelPricing,
   });
   const stationGrades = useMemo(() => (catalog.data ?? []).filter(
