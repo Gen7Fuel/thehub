@@ -24,6 +24,7 @@ interface SitePickerProps {
   placeholder?: string
   label?: string
   className?: string
+  syncNavigation?: boolean
 }
 
 export function SitePicker({
@@ -31,7 +32,8 @@ export function SitePicker({
   onValueChange,
   placeholder = "Select a site",
   label = "Sites",
-  className = "w-[180px]"
+  className = "w-[180px]",
+  syncNavigation = true
 }: SitePickerProps) {
   // Seeded from the offline cache so the picker shows data immediately on
   // render instead of depending on the live fetch below ever settling — a
@@ -46,12 +48,14 @@ export function SitePicker({
   const { selectedSite, setSelectedSite } = useSite()
   const navigate = useNavigate()
 
-  const resolvedValue = value || selectedSite
+  const resolvedValue = syncNavigation ? value || selectedSite : value
 
   const handleChange = (v: string) => {
-    setSelectedSite(v)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    navigate({ search: ((prev: Record<string, unknown>) => ({ ...prev, site: v })) as any, replace: true })
+    if (syncNavigation) {
+      setSelectedSite(v)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      navigate({ search: ((prev: Record<string, unknown>) => ({ ...prev, site: v })) as any, replace: true })
+    }
     onValueChange?.(v)
   }
 

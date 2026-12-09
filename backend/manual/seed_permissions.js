@@ -14,7 +14,14 @@ const allPermissions = [
       {
         "permId": 80001,
         "name": "sftp",
-        "children": []
+        "children": [
+          {
+            "name": "addManual",
+            "children": [],
+            "collapsed": true,
+            "permId": 80020
+          }
+        ]
       },
       {
         "permId": 80002,

@@ -1,8 +1,63 @@
 const express = require('express')
 const moment = require('moment-timezone')
 const Location = require('../models/Location')
+const { requirePermission } = require('../utils/requirePermission')
+const { getSftFileIdentity, parseBullochShift, importBullochShift } = require('../services/bullochShiftImport')
 
 const router = express.Router()
+
+router.post('/manual-shift', requirePermission('accounting.sftp.addManual'), async (req, res) => {
+  const { site, filename, content, confirmedId } = req.body ?? {}
+  if (typeof site !== 'string' || !site || typeof filename !== 'string' || filename.length > 255 ||
+      typeof content !== 'string' || !content.trim() ||
+      (confirmedId !== undefined && (typeof confirmedId !== 'string' || !/^[a-f0-9]{24}$/i.test(confirmedId)))) {
+    return res.status(400).json({ error: 'Select a store and upload a valid Bulloch .sft file.' })
+  }
+  if (Buffer.byteLength(content, 'utf8') > 5 * 1024 * 1024) {
+    return res.status(413).json({ error: 'The SFT file exceeds 5 MB.' })
+  }
+  if (site !== req.user.stationName && req.user.site_access?.[site] !== true) {
+    return res.status(403).json({ error: 'You do not have access to the selected store.' })
+  }
+
+  try {
+    const location = await Location.findOne({ stationName: site, type: 'store' }, 'timezone').lean()
+    if (!location) return res.status(400).json({ error: 'Select a valid store.' })
+    const timezone = location.timezone || 'America/Toronto'
+    const identity = getSftFileIdentity(filename, timezone)
+    if (!identity) {
+      return res.status(400).json({ error: 'Use the original Bulloch .sft filename with its timestamp and shift number.' })
+    }
+    const parsed = parseBullochShift(content, site, identity)
+    if (!parsed) {
+      return res.status(422).json({ error: 'The report contains no sales, payouts, or AR collections to import.' })
+    }
+
+    const result = await importBullochShift(parsed, { timezone, confirmedId })
+    const shift = `Shift ${identity.shiftNumber} at ${site}`
+    switch (result.status) {
+      case 'different-date':
+        return res.status(409).json({ error: `${shift} already exists for ${result.existingDate}. The file is dated ${parsed.businessDate}.` })
+      case 'confirm':
+        return res.status(409).json({
+          error: `${shift} already exists for ${parsed.businessDate}.`,
+          details: { confirmationId: result.confirmationId },
+        })
+      case 'busy':
+        return res.status(409).json({ error: 'This shift is being imported. Try again shortly.' })
+      case 'missing':
+        return res.status(409).json({ error: 'The existing shift changed. Submit the file again to check for duplicates.' })
+      default:
+        return res.status(result.status === 'created' ? 201 : 200).json(result)
+    }
+  } catch (err) {
+    if (err.code === 11000) {
+      return res.status(409).json({ error: 'The shift was saved by another request. Submit the file again to check for duplicates.' })
+    }
+    console.error('Manual Bulloch shift import failed:', err?.message || err)
+    return res.status(500).json({ error: 'Could not import the Bulloch shift.' })
+  }
+})
 
 // Office API base (server-to-server HTTP)
 // const OFFICE_SFTP_API_BASE = 'http://24.141.32.206:5002'

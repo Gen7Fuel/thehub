@@ -2,6 +2,7 @@
 import { createFileRoute, useNavigate, Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { SitePicker } from '@/components/custom/sitePicker'
+import { ManualBullochShiftDialog } from '@/components/custom/ManualBullochShiftDialog'
 import { useAuth } from '@/context/AuthContext'
 import { sftpService } from '@/api/sftp/sftp.service'
 import type { SftpFile } from '@/api/sftp/sftp.api'
@@ -53,6 +54,7 @@ export const Route = createFileRoute('/_navbarLayout/sftp')({
 function RouteComponent() {
   const { user } = useAuth()
   const canViewJsonApiResponse = Boolean(user?.access?.viewJsonApiResponse)
+  const canAddManualShift = Boolean(user?.access?.accounting?.sftp?.addManual)
   const { files } = Route.useLoaderData() as { files: SftpFile[] }
   const [content, setContent] = useState<string | null>(null)
   const [metrics, setMetrics] = useState<sftpMetrics| null>(null)
@@ -144,7 +146,7 @@ function RouteComponent() {
 
   return (
     <div className="container mx-auto pt-5 p-6 max-w-7xl space-y-6">
-      <div className="flex items-end gap-4">
+      <div className="flex flex-wrap items-end gap-4">
         <SitePicker
           value={site}
           onValueChange={updateSite}
@@ -171,6 +173,7 @@ function RouteComponent() {
             Shift Summary JSON
           </Link>
         )}
+        {canAddManualShift && <ManualBullochShiftDialog initialSite={site} />}
       </div>
       <div className="flex gap-6">
         {/* Sidebar */}
