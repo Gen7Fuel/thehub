@@ -11,6 +11,8 @@ function RouteComponent() {
 
   const hasInfonet = access?.accounting?.accountingReports?.infonet;
   const hasEOD = access?.accounting?.accountingReports?.endOfDayReport?.value;
+  const hasARCustomerReport = access?.accounting?.accountingReports?.arCustomerReport;
+  const hasAPCustomerReport = access?.accounting?.accountingReports?.apCustomerReport;
   const hasSageExport = access?.accounting?.accountingReports?.sageExport;
 
   if (hasInfonet) {
@@ -19,6 +21,14 @@ function RouteComponent() {
 
   if (hasEOD) {
     return <Navigate to="/accounting-reports/end-of-day" replace />;
+  }
+
+  if (hasARCustomerReport) {
+    return <Navigate to="/accounting-reports/ar-customer-report" replace />;
+  }
+
+  if (hasAPCustomerReport) {
+    return <Navigate to="/accounting-reports/ap-customer-report" replace />;
   }
 
   if (hasSageExport) {
