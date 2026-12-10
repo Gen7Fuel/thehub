@@ -21,7 +21,7 @@ export const dashboardService = {
     return orderRecApi.list<T>({ site, startDate, endDate }, read('dashboard.order-recs', 'order-rec', `Order Recs dashboard status viewed for ${site} from ${startDate} to ${endDate}`))
   },
   getSafeBalances<T = unknown>(site: string, from: string, to: string) {
-    return safesheetsApi.getDailyBalances<T>(site, from, to, read('dashboard.safesheet', 'safesheet-balance', `Safesheet balances viewed on Dashboard for ${site} from ${from} to ${to}`))
+    return safesheetsApi.getDailyBalances<T>(site, from, to, read('dashboard.safesheet', 'safesheet-balance', `Safesheet balances viewed on Dashboard for ${site} from ${from} to ${to}`), '/safesheet-postgres')
   },
   getLocation<T = unknown>(site: string) {
     return locationsApi.getByName(site, read('dashboard.site', 'location', `Site configuration loaded for Dashboard: ${site}`)) as Promise<T>

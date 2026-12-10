@@ -6,6 +6,7 @@
 export type SafesheetEntry = {
   _id: string
   date: string
+  businessDate?: string
   description?: string
   cashIn: number
   cashExpenseOut: number

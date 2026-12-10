@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
+const { DateTime } = require('luxon');
 const Payable = require('../models/Payables');
 const Location = require('../models/Location');
 const Safesheet = require('../models/Safesheet');
@@ -8,6 +9,8 @@ const PayableVendorTag = require('../models/PayableVendorTag');
 const { logChange } = require('../middleware/changeLogger');
 const { getPermissionMap } = require('../utils/permissionStore');
 const { pushNotification } = require('../services/notificationService');
+const { getPg } = require('../config/pg');
+const { postSafePayable, reversePayablePostings, syncPayablePosting } = require('../services/safesheetLedger');
 
 const requestSource = (req) => req.headers['x-action-source'] || 'payables';
 
@@ -200,7 +203,7 @@ router.post('/', async (req, res) => {
     const savedPayable = await payable.save();
 
     const populatedPayable = await Payable.findById(savedPayable._id)
-      .populate('location', 'stationName csoCode');
+      .populate('location', 'stationName csoCode timezone');
     
     if (paymentMethod == 'safe') {
       try {
@@ -226,6 +229,16 @@ router.post('/', async (req, res) => {
         }
       } catch (e) {
         console.warn('Safesheet payable entry failed:', e?.message || e)
+      }
+    }
+
+    if (savedPayable.paymentMethod === 'safe') {
+      try {
+        await postSafePayable(populatedPayable, req.user?._id);
+      } catch (error) {
+        // The payable already exists in Mongo. Returning a failure here would
+        // cause the offline queue to retry creation and could duplicate it.
+        console.warn(`PostgreSQL Safe Sheet posting failed for payable ${savedPayable._id}:`, error.message);
       }
     }
     
@@ -283,7 +296,13 @@ router.put('/:id', async (req, res) => {
     if (amount !== undefined) updateData.amount = amount;
     if (images !== undefined) updateData.images = images;
     if (requestInvoice !== undefined) updateData.requestInvoice = requestInvoice;
-    if (dateField !== undefined) updateData.date = String(dateField).slice(0, 10);
+    if (dateField !== undefined) {
+      const day = String(dateField).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !DateTime.fromISO(day).isValid) {
+        return res.status(400).json({ error: 'Invalid payable date' });
+      }
+      updateData.date = day;
+    }
 
     const before = await Payable.findById(req.params.id).lean();
 
@@ -313,6 +332,15 @@ router.put('/:id', async (req, res) => {
         after: payable,
       });
     } catch (e) {}
+
+    if (dateField !== undefined || paymentMethod !== undefined || amount !== undefined) {
+      try {
+        await syncPayablePosting(payable._id, req.user?._id, { paymentMethodProvided: paymentMethod !== undefined });
+      } catch (error) {
+        console.warn(`Safe Sheet sync failed for payable ${payable._id}:`, error.message);
+        return res.status(503).json({ error: 'Payable was saved, but Safe Sheet sync failed. Retry the update.' });
+      }
+    }
 
     if (requestInvoice === true) {
       const loc = payable.location
@@ -356,22 +384,19 @@ router.delete('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Payable not found' });
     }
 
-    // Cascade step first (strict): remove any linked Safesheet entry before deleting the
-    // payable itself. If this fails, abort without deleting the payable so nothing orphans.
-    let cascadeSheet;
-    try {
-      cascadeSheet = await Safesheet.findOneAndUpdate(
-        { 'entries.payableId': payable._id },
-        { $pull: { entries: { payableId: payable._id } } }
-      );
-    } catch (cascadeErr) {
-      // AccessLog captures this failed request; no durable change occurred.
-      return res.status(500).json({ error: 'Failed to remove linked safesheet entry; payable was not deleted.' });
-    }
-    // cascadeSheet === null just means no linked entry exists (paymentMethod wasn't 'safe',
-    // or the best-effort write at creation time failed) — not an error, proceed normally.
-
-    await Payable.findByIdAndDelete(payable._id);
+    await getPg().transaction(async trx => {
+      // Look up the source ID even if the payable's current method has changed.
+      await reversePayablePostings(trx, payable._id, req.user?._id);
+      try {
+        await Safesheet.findOneAndUpdate(
+          { 'entries.payableId': payable._id },
+          { $pull: { entries: { payableId: payable._id } } }
+        );
+      } catch {
+        throw new Error('Failed to remove linked safesheet entry; payable was not deleted.');
+      }
+      await Payable.findByIdAndDelete(payable._id);
+    });
 
     // Audit log (success)
     try {

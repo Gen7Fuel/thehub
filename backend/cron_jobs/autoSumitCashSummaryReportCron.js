@@ -276,7 +276,6 @@ const autoSubmitCashSummaryReports = async () => {
       while (currentDt <= yesterdayLocal) {
         const dateStr = currentDt.toFormat('yyyy-MM-dd')
         const startOfDay = getNormalizedDate(currentDt)
-        const endOfDay = new Date(startOfDay.getTime() + 24 * 60 * 60 * 1000 - 1)
 
         // Cash Summary reports are keyed by the store-local business date.
         const existingReport = await CashSummaryReport.findOne({
@@ -352,7 +351,7 @@ const autoSubmitCashSummaryReports = async () => {
           const shiftReportsPdf = await generateShiftReportsPdf({ site, date: dateStr })
           
           const reqMock = { protocol: 'https', get: () => CDN_BASE_URL || '' }
-          const depositSlip = await getDepositSlipAttachment(reqMock, site, startOfDay, endOfDay)
+          const depositSlip = await getDepositSlipAttachment(reqMock, site, dateStr, loc._id)
 
           const cdnBase = (CDN_BASE_URL || '').replace(/\/$/, '')
           const lotteryImagesPdf = await generateLotteryImagesPdf({ site, date: dateStr, origin: cdnBase })

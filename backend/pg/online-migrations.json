@@ -5,5 +5,6 @@
   "20261207_000004_add_fuel_grade_id_to_pricing_tables.js",
   "20261207_000005_generate_fuel_pricing_grade_ids.js",
   "20261207_000006_track_previous_fuel_pricing_grade_ids.js",
-  "20261208_000001_index_retail_prices_by_grade_id.js"
+  "20261208_000001_index_retail_prices_by_grade_id.js",
+  "20261210_000001_create_safesheet_ledger.js"
 ]

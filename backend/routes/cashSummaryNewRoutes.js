@@ -8,6 +8,7 @@ const {
   castAttributeValue,
 } = require('../utils/shiftAttributes')
 const Safesheet = require('../models/Safesheet')
+const { dailyCashCents, postDailyDeposit, findSafesheetLocation, getBankDepositSlipKey } = require('../services/safesheetLedger')
 const LotteryModule = require('../models/Lottery')
 const Location = require('../models/Location')
 const Payable = require('../models/Payables');
@@ -60,24 +61,13 @@ async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   }
 }
 
-async function getDepositSlipAttachment(req, site, start, end) {
+async function getDepositSlipAttachment(req, site, businessDate, siteId) {
   try {
-    const sheet = await Safesheet.findOne({ site }).lean()
-    if (!sheet || !Array.isArray(sheet.entries)) return null
-
-    const sameDay = (d) => {
-      const x = new Date(d)
-      return x >= start && x < end
-    }
-
-    // Find the most recent entry on that date with a non-zero bank deposit and a photo
-    const candidate = [...sheet.entries]
-      .filter((e) => sameDay(e.date) && e.photo && Number(e.cashDepositBank || 0) > 0)
-      .sort((a, b) => +new Date(b.updatedAt || b.date) - +new Date(a.updatedAt || a.date))[0]
-
-    if (!candidate) return null
-
-    const photoName = path.basename(String(candidate.photo))
+    const locationId = siteId ?? (await findSafesheetLocation(site))?._id
+    if (!locationId) return null
+    const slipKey = await getBankDepositSlipKey(String(locationId), businessDate)
+    if (!slipKey) return null
+    const photoName = path.basename(slipKey)
     const origin = (CDN_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')
     console.log('Origin', origin)
     const url = `${origin}/cdn/download/${encodeURIComponent(photoName)}`
@@ -99,7 +89,7 @@ async function getDepositSlipAttachment(req, site, start, end) {
     }
 
     return {
-      filename: `Bank-Deposit-Slip-${site}-${start.toISOString().slice(0, 10)}${ext || ''}`,
+      filename: `Bank-Deposit-Slip-${site}-${businessDate}${ext || ''}`,
       content: buffer,
       contentType,
     }
@@ -951,18 +941,7 @@ router.post('/batch', async (req, res) => {
       );
 
       // 4. Aggregate total canadian_cash_collected for the entire site & day from DB
-      const agg = await CashSummary.aggregate([
-        { $match: { site: targetSite, businessDate: dateStr } },
-        {
-          $group: {
-            _id: null,
-            total: { $sum: { $ifNull: ['$canadian_cash_collected', 0] } },
-          },
-        },
-      ]);
-
-      const totalCanadianCashCollected =
-        Math.round(Number(agg[0]?.total || 0) * 100) / 100;
+      const totalCanadianCashCollected = await dailyCashCents(targetSite, dateStr) / 100;
 
       // 5. Find or create the Safesheet for this site
       let sheet = await Safesheet.findOne({ site: targetSite });
@@ -1005,6 +984,17 @@ router.post('/batch', async (req, res) => {
       }
 
       await sheet.save();
+      try {
+        const legacyEntry = sheet.entries[idx >= 0 ? idx : sheet.entries.length - 1];
+        await postDailyDeposit({
+          site: targetSite,
+          businessDate: dateStr,
+          legacyEntryId: legacyEntry?._id,
+          actorId: req.user?._id,
+        });
+      } catch (error) {
+        console.warn(`PostgreSQL Daily Deposit failed for ${targetSite} on ${dateStr}:`, error.message);
+      }
     }
 
     await logChange(req, {
@@ -1515,8 +1505,7 @@ router.post('/submit/to/safesheet', async (req, res) => {
           // Shift Reports PDF (all shifts for the date)
           const shiftReportsPdf = await generateShiftReportsPdf({ site, date })
 
-          // Bank Deposit Slip image (for entries on that date with photo and cashDepositBank > 0)
-          const depositSlip = await getDepositSlipAttachment(req, site, start, end)
+          const depositSlip = await getDepositSlipAttachment(req, site, date)
           //Lottery images pdf
           const origin = (CDN_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')
 

@@ -49,6 +49,20 @@ describe('sitesApi', () => {
     )
   })
 
+  it('checks and generates the PostgreSQL Safe Sheet with Settings permission', async () => {
+    mocks.get.mockResolvedValue({ data: { exists: false } })
+    mocks.post.mockResolvedValue({ data: {} })
+    const settingsRequest = expect.objectContaining({
+      headers: expect.objectContaining({ 'X-Required-Permission': 'settings' }),
+    })
+
+    await expect(sitesApi.hasSafesheet('Wavers West')).resolves.toBe(false)
+    await sitesApi.createSafesheet('Wavers West', 0)
+
+    expect(mocks.get).toHaveBeenCalledWith('/safesheet-postgres/Wavers%20West', settingsRequest)
+    expect(mocks.post).toHaveBeenCalledWith('/safesheet-postgres', { site: 'Wavers West', initialBalance: 0 }, settingsRequest)
+  })
+
   it('annotates site access assignment as a bulk-capable mutation', async () => {
     mocks.post.mockResolvedValue({ data: { success: true } })
 

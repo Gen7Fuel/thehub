@@ -18,6 +18,8 @@ const mockSafesheetService = vi.hoisted(() => ({
   deleteEntry: vi.fn(),
   uploadPhoto: vi.fn(),
 }))
+const mockPostgresGet = vi.hoisted(() => vi.fn())
+let autoUnlock = true
 
 // ─── Module mocks ─────────────────────────────────────────────────────────────
 
@@ -59,15 +61,18 @@ vi.mock('@/context/AuthContext', () => ({
 // Keep page tests focused on UI behavior while the API contract is covered by
 // the safesheet service tests. These adapters preserve the existing fetch-based
 // assertions without letting the route call Axios during the test.
-vi.mock('@/api/safesheets/safesheets.service', () => ({ safesheetService: mockSafesheetService }))
+vi.mock('@/api/safesheets/safesheets.service', () => ({
+  safesheetService: mockSafesheetService,
+  safesheetPostgresService: { ...mockSafesheetService, get: mockPostgresGet },
+}))
 
 // Bypass password dialog — immediately call onSuccess so hasAccess becomes true
 vi.mock('@/components/custom/PasswordProtection', () => ({
   PasswordProtection: ({ onSuccess }: { onSuccess: () => void; isOpen: boolean; onCancel: () => void; userLocation: string }) => {
     React.useEffect(() => {
-      onSuccess()
+      if (autoUnlock) onSuccess()
     }, [])
-    return null
+    return autoUnlock ? null : <button onClick={onSuccess}>Accept manager code</button>
   },
 }))
 
@@ -139,12 +144,15 @@ const createFetchMock = (sheet: ReturnType<typeof makeMockSheet>) =>
 // ─── Import component after mocks are declared ────────────────────────────────
 // Dynamic import ensures the module is initialised with mocks already in place.
 const { default: SafesheetRoute } = await import('../safesheet')
+const { default: SafesheetPostgresRoute } = await import('../safesheetPostgres')
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe('SafesheetRoute component', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    autoUnlock = true
+    mockPostgresGet.mockReset()
     mockNavigate.mockReset()
     mockUseAuth.mockReturnValue({ user: mockUserBase })
     mockUseSearch.mockReturnValue({ site: '', from: '2026-03-01', to: '2026-03-10' })
@@ -169,6 +177,25 @@ describe('SafesheetRoute component', () => {
       if (!response.ok) throw new Error('Failed to delete entry')
       return response.json()
     })
+  })
+
+  it('unlocks the PostgreSQL page before loading and preserves the ledger order', async () => {
+    autoUnlock = false
+    mockUseSearch.mockReturnValue({ site: 'TestSite', from: '2026-03-01', to: '2026-03-10' })
+    mockPostgresGet.mockResolvedValue(makeMockSheet([
+      { description: 'Earlier bank deposit', cashDepositBank: 50, cashOnHandSafe: 450 },
+      { description: 'Later cash in', cashIn: 100, cashOnHandSafe: 550 },
+    ]))
+    render(<SafesheetPostgresRoute />)
+
+    expect(mockPostgresGet).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Accept manager code' }))
+    await screen.findByText('Earlier bank deposit')
+    expect(mockPostgresGet).toHaveBeenCalledWith('TestSite', '2026-03-01', '2026-03-10', false)
+    const rows = screen.getAllByRole('row')
+    expect(rows[1]).toHaveTextContent('Earlier bank deposit')
+    expect(rows[1]).toHaveTextContent('450.00')
+    expect(rows[2]).toHaveTextContent('Later cash in')
   })
 
   it('refreshes sorted rows and balances after changing a deposit assigned date', async () => {
