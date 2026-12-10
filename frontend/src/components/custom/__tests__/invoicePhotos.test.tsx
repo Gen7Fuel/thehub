@@ -30,11 +30,11 @@ test("reviews a replacement before uploading and keeps unaffected invoice pages 
     revokeObjectURL: vi.fn(),
   }));
   postPhoto
-    .mockResolvedValueOnce({ quality: "retake", score: 399 })
-    .mockResolvedValueOnce({ quality: "warning", score: 400, checkToken: "checked" })
+    .mockResolvedValueOnce({ quality: "retake", score: 599 })
+    .mockResolvedValueOnce({ quality: "warning", score: 600, checkToken: "checked" })
     .mockResolvedValueOnce({ uploadId: "replacement" })
     .mockResolvedValueOnce({ quality: "clear", score: 2000, checkToken: "clear" });
-  photoStatus.mockResolvedValueOnce({ status: "ready", name: "cdn-replacement.png", score: 400 });
+  photoStatus.mockResolvedValueOnce({ status: "ready", name: "cdn-replacement.png", score: 600 });
 
   let pages: InvoicePage[] = originalPages;
   function EditPhotos() {
