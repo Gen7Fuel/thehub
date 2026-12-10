@@ -3,7 +3,7 @@ const jwt = require("jsonwebtoken");
 const { enqueueFileUpload, getFileUpload } = require("../queues/cdnUploadQueue");
 const { BLUR_THRESHOLD, calculateLaplacianVariance } = require("../utils/blurDetector");
 
-const MIN_SCORE = 400;
+const MIN_SCORE = 600;
 const WARNING_SCORE = 2000;
 const MAX_PHOTO_BYTES = 50 * 1024 * 1024;
 const PHOTO_CHECK_AUDIENCE = "hub:invoice-photo-check";
