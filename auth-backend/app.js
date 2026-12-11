@@ -5,6 +5,7 @@ const http = require('node:http');
 const mongoose = require('mongoose');
 const morgan = require('morgan');
 const requestId = require('./middleware/requestId');
+const { createDeskSsoRouter, readDeskSsoConfig, mount } = require('./routes/desk-sso');
 
 function getPort(env = process.env) {
   const port = Number(env.PORT || 5005);
@@ -21,6 +22,7 @@ function createApp(options = {}) {
   // A future Azure cutover must verify the complete proxy chain before
   // changing the existing private/loopback proxy trust policy.
   app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal']);
+  if (options.deskSso) app.use(mount, options.deskSso);
   app.use(cors());
   app.use(morgan('dev'));
   app.use(express.json({ limit: '10mb' }));
@@ -38,9 +40,13 @@ function createApp(options = {}) {
 async function start() {
   if (!process.env.MONGO_URI || !process.env.JWT_SECRET) throw new Error('MONGO_URI and JWT_SECRET are required');
   const port = getPort();
+  const settings = readDeskSsoConfig();
   await require('./config/db')();
   const state = { stopping: false };
-  const server = http.createServer(createApp({ state }));
+  const deskSso = settings && await createDeskSsoRouter({
+    settings, connection: mongoose.connection, auth: require('./routes/auth'),
+  });
+  const server = http.createServer(createApp({ state, deskSso }));
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '0.0.0.0', resolve);

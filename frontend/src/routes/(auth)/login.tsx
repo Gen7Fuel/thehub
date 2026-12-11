@@ -17,15 +17,24 @@ import { isActuallyOnline } from '@/lib/network';
 import { Loader2, ArrowRight, AlertTriangle, WifiOff } from "lucide-react"
 
 export const Route = createFileRoute('/(auth)/login')({
-  loader: () => {
+  validateSearch: (search: Record<string, unknown>): { deskSsoInteraction?: string } => ({
+    deskSsoInteraction:
+      typeof search.deskSsoInteraction === 'string' &&
+      /^[A-Za-z0-9_-]{16,128}$/.test(search.deskSsoInteraction)
+        ? search.deskSsoInteraction
+        : undefined,
+  }),
+  loaderDeps: ({ search }) => ({ deskSsoInteraction: search.deskSsoInteraction }),
+  loader: ({ deps }) => {
     const token = localStorage.getItem('token')
-    if (token) throw redirect({ to: '/' })
+    if (token && !deps.deskSsoInteraction) throw redirect({ to: '/' })
     return null
   },
   component: RouteComponent,
 })
 
 function RouteComponent() {
+  const { deskSsoInteraction } = Route.useSearch()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [step, setStep] = useState<'identify' | 'authenticate'>('identify')
@@ -125,6 +134,10 @@ function RouteComponent() {
       socket.auth = { token: response.token }; // Update the token manually
       socket.disconnect().connect();               // Force a fresh handshake with the new token
 
+      if (deskSsoInteraction) {
+        window.location.assign(`/login-auth/sso/interaction/${deskSsoInteraction}`)
+        return
+      }
       navigate({ to: '/' })
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Invalid credentials');
