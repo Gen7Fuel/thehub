@@ -61,7 +61,7 @@ async function lookupScanItem(db, siteId, barcode) {
 }
 
 // ── Scan-screen figures: case quantity, cost and days on hand ────────────────
-// Days on hand uses the item-book snapshot and average daily sales from the Last7 reporting row.
+// Days on hand, sales rate and suggested limit all come from the same CSO.SuggestedLimitQty row.
 const numeric = value => {
   if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
   const number = Number(value);
@@ -90,33 +90,27 @@ function effectiveUnitCost(master, today) {
   return positive(master?.cost);
 }
 
-function computeSuggestedLimit({ onHandQty, caseQuantity, avgDailySales, classification }) {
-  const targetDays = numeric(classification?.targetDays);
-  const leadTimeDays = numeric(classification?.leadTimeDays);
-  const onHand = numeric(onHandQty);
-  if (targetDays == null || targetDays < 0 || leadTimeDays == null || leadTimeDays < 0 ||
-      onHand == null || !positive(caseQuantity) || !positive(avgDailySales)) return null;
+// The reporting view owns the formula and returns units; the scan screen shows whole cases.
+function computeSuggestedLimit({ caseQuantity, supply }) {
+  const units = numeric(supply?.limitUnits);
+  if (units == null || !positive(caseQuantity)) return null;
 
-  // ADS * (TS - DOS + LT) = ADS * (TS + LT) - on hand, before rounding to cases.
-  const cases = (avgDailySales * (targetDays + leadTimeDays) - onHand) / caseQuantity;
-  if (!Number.isFinite(cases)) return null;
+  const cases = units / caseQuantity;
   // Correct small floating-point rounding errors at whole-case boundaries.
   const maxCases = Math.max(0, Math.floor(cases + Math.abs(cases) * Number.EPSILON));
-  return { maxCases, targetDays, leadTimeDays };
+  return { maxCases, targetDays: numeric(supply.targetDays), leadTimeDays: numeric(supply.leadTimeDays) };
 }
 
-function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master, sales, classification, today = new Date() }) {
+function computeScanMetrics({ packsPerCarton, cartonsPerCase, master, supply, today = new Date() }) {
   const packed = positive(packsPerCarton) && positive(cartonsPerCase) ? Number(packsPerCarton) * Number(cartonsPerCase) : null;
   const caseQuantity = packed ?? positive(master?.unitsInCase);
   const unitCost = effectiveUnitCost(master, today);
 
-  const soldQty = numeric(sales?.totalSoldQty);
-  const dayDuration = positive(sales?.dayDuration);
-  const avgDailySales = soldQty != null && soldQty >= 0 && dayDuration != null
-    ? numeric(soldQty / dayDuration) : null;
-  const asOf = toDate(sales?.asOfDate);
-  const onHand = numeric(onHandQty);
-  const daysOnHand = onHand != null && avgDailySales > 0 ? round(Math.max(0, onHand) / avgDailySales, 1) : null;
+  const avgDailySales = numeric(supply?.avgDailySales);
+  const daysOfSupply = numeric(supply?.daysOfSupply);
+  const asOf = toDate(supply?.asOfDate);
+  // With no sales there is no meaningful number of days, whatever the view holds.
+  const daysOnHand = daysOfSupply != null && avgDailySales !== 0 ? round(Math.max(0, daysOfSupply), 1) : null;
   return {
     caseQuantity,
     unitCost: unitCost == null ? null : round(unitCost, 4),
@@ -125,22 +119,22 @@ function computeScanMetrics({ onHandQty, packsPerCarton, cartonsPerCase, master,
     avgDailySales: avgDailySales == null ? null : round(avgDailySales, 2),
     noRecentSales: avgDailySales === 0,
     salesAsOf: asOf ? asOf.toISOString().slice(0, 10) : null,
-    suggestedLimit: computeSuggestedLimit({ onHandQty, caseQuantity, avgDailySales, classification }),
+    suggestedLimit: computeSuggestedLimit({ caseQuantity, supply }),
   };
 }
 
 // Reporting-database trouble must never stop a scan: the figures just show as unavailable.
 async function withScanMetrics(scanned, { stationSk, getMetrics, timeoutMs = 4000, today = new Date() }) {
   const { itemBookUpc, ...item } = scanned;
-  const unavailable = { ...computeScanMetrics({ ...item, master: null, sales: undefined, today }), metricsAvailable: false };
+  const unavailable = { ...computeScanMetrics({ ...item, master: null, today }), metricsAvailable: false };
   if (!stationSk || typeof getMetrics !== 'function') return { ...item, ...unavailable };
   let timer;
   try {
-    const { master, sales, classification } = await Promise.race([
+    const { master, supply } = await Promise.race([
       getMetrics(String(stationSk), String(itemBookUpc ?? item.upc)),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Scan metrics timed out')), timeoutMs); }),
     ]);
-    return { ...item, ...computeScanMetrics({ ...item, master, sales, classification, today }), metricsAvailable: true };
+    return { ...item, ...computeScanMetrics({ ...item, master, supply, today }), metricsAvailable: true };
   } catch (err) {
     console.error('Order rec scan metrics unavailable:', err.message);
     return { ...item, ...unavailable };

@@ -439,6 +439,19 @@ function verifySession(req) {
   }
 }
 
+async function findDeskSsoUser(id) {
+  if (typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id)) return null;
+  const user = await User.findById(id).select('-password').populate('role');
+  if (!user?.is_active || user.role?.inStoreAccount !== false) return null;
+
+  const maintenance = await Maintenance.exists({ status: 'ongoing' });
+  if (maintenance) {
+    const permissions = await getMergedPermissionsTreeArray(user);
+    if (!checkPermissionByPath(permissions, ['settings', 'maintenance'])) return null;
+  }
+  return user;
+}
+
 router.get('/session', async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const session = verifySession(req);
@@ -498,3 +511,6 @@ router.post("/refresh-token", async (req, res) => {
 });
 
 module.exports = router;
+module.exports.findDeskSsoUser = findDeskSsoUser;
+module.exports.verifySession = verifySession;
+module.exports.issueToken = issueToken;

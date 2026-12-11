@@ -65,11 +65,11 @@ describe('scanned order validation', () => {
 describe('scan screen figures: case quantity, cost and days on hand', () => {
   const today = new Date('2026-12-01T15:00:00Z')
   const master = { cost: '1.8333', negotiatedCost: null, negotiatedFrom: '0000-00-00', negotiatedTo: '0000-00-00', unitsInCase: '6' }
-  const sales = { asOfDate: '20261130', totalSoldQty: 22.1666662, dayDuration: 7 }
-  const base = { onHandQty: 119, packsPerCarton: 6, cartonsPerCase: 4, master, sales, today }
+  const supply = { asOfDate: '20261210', avgDailySales: '33.357', daysOfSupply: '15.469' }
+  const base = { packsPerCarton: 6, cartonsPerCase: 4, master, supply, today }
 
-  it('divides the on-hand snapshot by Last7 average daily sales and rounds to one decimal', () => {
-    expect(computeScanMetrics(base)).toMatchObject({ daysOnHand: 37.6, avgDailySales: 3.17, noRecentSales: false, salesAsOf: '2026-11-30' })
+  it('takes days on hand and the sales rate from the view, rounded for display', () => {
+    expect(computeScanMetrics(base)).toMatchObject({ daysOnHand: 15.5, avgDailySales: 33.36, noRecentSales: false, salesAsOf: '2026-12-10' })
   })
   it('uses the item book packing for the case quantity and the reporting database only as a fallback', () => {
     expect(computeScanMetrics(base).caseQuantity).toBe(24)
@@ -89,17 +89,14 @@ describe('scan screen figures: case quantity, cost and days on hand', () => {
   it('does not invent a cost, and does not turn missing figures into zero', () => {
     expect(computeScanMetrics({ ...base, master: { ...master, cost: null } })).toMatchObject({ unitCost: null, caseCost: null })
     expect(computeScanMetrics({ ...base, master: { ...master, cost: '0' } }).unitCost).toBeNull()
-    expect(computeScanMetrics({ ...base, onHandQty: null }).daysOnHand).toBeNull()
-    expect(computeScanMetrics({ ...base, sales: { asOfDate: '20261130', totalSoldQty: null, dayDuration: 7 } })).toMatchObject({ daysOnHand: null, avgDailySales: null, noRecentSales: false })
+    expect(computeScanMetrics({ ...base, supply: { ...supply, daysOfSupply: null } }).daysOnHand).toBeNull()
+    expect(computeScanMetrics({ ...base, supply: null })).toMatchObject({ daysOnHand: null, avgDailySales: null, noRecentSales: false })
   })
-  it('reports no recent sales instead of an infinite number of days', () => {
-    expect(computeScanMetrics({ ...base, sales: { asOfDate: '20261130', totalSoldQty: 0, dayDuration: 7 } })).toMatchObject({ daysOnHand: null, avgDailySales: 0, noRecentSales: true })
-    expect(computeScanMetrics({ ...base, sales: { totalSoldQty: 0, dayDuration: 0 } })).toMatchObject({ daysOnHand: null, avgDailySales: null, noRecentSales: false })
-    expect(computeScanMetrics({ ...base, sales: null })).toMatchObject({ daysOnHand: null, noRecentSales: false })
+  it('reports no recent sales when the view has a zero sales rate', () => {
+    expect(computeScanMetrics({ ...base, supply: { avgDailySales: 0, daysOfSupply: 0 } })).toMatchObject({ daysOnHand: null, avgDailySales: 0, noRecentSales: true })
   })
-  it('shows zero days when nothing is on hand', () => {
-    expect(computeScanMetrics({ ...base, onHandQty: 0 }).daysOnHand).toBe(0)
-    expect(computeScanMetrics({ ...base, onHandQty: -3 }).daysOnHand).toBe(0)
+  it('shows negative days of supply as zero', () => {
+    expect(computeScanMetrics({ ...base, supply: { ...supply, daysOfSupply: -3 } }).daysOnHand).toBe(0)
   })
   it('never blocks a scan when the reporting database fails, is slow, or the store has no code', async () => {
     const item = { id: 7, upc: '12345678905', onHandQty: 12.5, packsPerCarton: 6, cartonsPerCase: 4 }
@@ -109,52 +106,36 @@ describe('scan screen figures: case quantity, cost and days on hand', () => {
     const slow = await withScanMetrics(item, { stationSk: '30900', timeoutMs: 20, getMetrics: () => new Promise(() => {}) })
     expect(slow.metricsAvailable).toBe(false)
     expect((await withScanMetrics(item, { stationSk: '', getMetrics: vi.fn() })).metricsAvailable).toBe(false)
-    const ok = await withScanMetrics(item, { stationSk: 30900, getMetrics: async (station, upc) => { expect([station, upc]).toEqual(['30900', '12345678905']); return { master, sales } }, today })
-    expect(ok).toMatchObject({ metricsAvailable: true, daysOnHand: 3.9, caseQuantity: 24 })
+    const ok = await withScanMetrics(item, { stationSk: 30900, getMetrics: async (station, upc) => { expect([station, upc]).toEqual(['30900', '12345678905']); return { master, supply } }, today })
+    expect(ok).toMatchObject({ metricsAvailable: true, daysOnHand: 15.5, caseQuantity: 24 })
     quiet.mockRestore()
   })
 })
 
 describe('suggested ordering limit', () => {
-  const suggestion = (over = {}) => computeSuggestedLimit({
-    onHandQty: 30,
-    caseQuantity: 24,
-    avgDailySales: 3,
-    classification: { targetDays: 28, leadTimeDays: 6 },
-    ...over,
-  })
+  // Rankin, UPC 10000090026: the view's quantity is in units, 50 to a case.
+  const row = { limitUnits: 584.782, targetDays: 28, leadTimeDays: 5 }
+  const suggest = (over = {}, caseQuantity = 50) => computeSuggestedLimit({ caseQuantity, supply: { ...row, ...over } })
 
-  it('subtracts on-hand units from target and lead-time demand, then rounds down to whole cases', () => {
-    // (3 units/day ? (28 + 6) days - 30 on hand) ? 24 = 3 cases
-    expect(suggestion()).toEqual({ maxCases: 3, targetDays: 28, leadTimeDays: 6 })
-    expect(suggestion({ onHandQty: '31.0000' }).maxCases).toBe(2)
-    expect(suggestion({ onHandQty: -18 }).maxCases).toBe(5)
+  it('converts the view units to whole cases, rounding down', () => {
+    expect(suggest()).toEqual({ maxCases: 11, targetDays: 28, leadTimeDays: 5 })
+    expect(suggest({ limitUnits: '600.0000' }).maxCases).toBe(12)
   })
-  it('retains exact whole-case suggestions when floating-point arithmetic rounds down slightly', () => {
-    expect(suggestion({ avgDailySales: 0.7, caseQuantity: 1, onHandQty: 0, classification: { targetDays: 90, leadTimeDays: 0 } }).maxCases).toBe(63)
+  it('returns zero when the quantity is negative or smaller than one case', () => {
+    expect(suggest({ limitUnits: -40 }).maxCases).toBe(0)
+    expect(suggest({ limitUnits: 49.9 }).maxCases).toBe(0)
   })
-  it('returns zero when the requirement is negative or smaller than one case', () => {
-    expect(suggestion({ onHandQty: 110 }).maxCases).toBe(0)
-    expect(suggestion({ caseQuantity: 100 }).maxCases).toBe(0)
-    expect(suggestion({ classification: { targetDays: 0, leadTimeDays: 0 } }).maxCases).toBe(0)
+  it('keeps the quantity when target or lead days are missing', () => {
+    expect(suggest({ targetDays: null, leadTimeDays: null })).toEqual({ maxCases: 11, targetDays: null, leadTimeDays: null })
   })
-  it.each([
-    ['no classification', { classification: null }],
-    ['missing target days', { classification: { targetDays: null, leadTimeDays: 6 } }],
-    ['missing lead time', { classification: { targetDays: 28, leadTimeDays: '' } }],
-    ['negative lead time', { classification: { targetDays: 28, leadTimeDays: -1 } }],
-    ['missing sales', { avgDailySales: null }],
-    ['zero sales', { avgDailySales: 0 }],
-    ['negative sales', { avgDailySales: -1 }],
-    ['unknown on hand', { onHandQty: null }],
-    ['unknown case size', { caseQuantity: null }],
-  ])('reports the suggestion unavailable with %s', (_name, over) => {
-    expect(suggestion(over)).toBeNull()
+  it('reports the suggestion unavailable without a quantity or case size', () => {
+    expect(computeSuggestedLimit({ caseQuantity: 50, supply: null })).toBeNull()
+    expect(suggest({ limitUnits: null })).toBeNull()
+    expect(suggest({}, null)).toBeNull()
   })
-  it('uses unrounded Last7 average sales for the suggestion and Days on Hand', () => {
-    const base = { onHandQty: 0, packsPerCarton: 1, cartonsPerCase: 1, sales: { totalSoldQty: 1, dayDuration: 7 } }
-    const figures = computeScanMetrics({ ...base, classification: { targetDays: 7, leadTimeDays: 0 } })
-    expect(figures).toMatchObject({ avgDailySales: 0.14, daysOnHand: 0, suggestedLimit: { maxCases: 1, targetDays: 7, leadTimeDays: 0 } })
+  it('takes the quantity from the view without needing a sales rate', () => {
+    const base = { packsPerCarton: 5, cartonsPerCase: 10 }
+    expect(computeScanMetrics({ ...base, supply: row }).suggestedLimit.maxCases).toBe(11)
     expect(computeScanMetrics(base).suggestedLimit).toBeNull()
   })
 })
@@ -166,12 +147,10 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     rows = [row]
     location = { _id: 'location-1', csoCode: '30900' }
     lookupFailed = false
-    const today = () => new Date().toISOString().slice(0, 10).replaceAll('-', '')
-    // 2.5 a day, 24 target days plus 4 lead days, 12.5 on hand, cases of 24: (70 - 12.5) / 24 ? 2.4 -> suggest 2 cases
+    // The view suggests 57.5 units in cases of 24, which is 2 whole cases
     getScanItemMetrics = vi.fn(async () => ({
       master: { cost: '2.00', negotiatedCost: null, unitsInCase: '24' },
-      sales: { asOfDate: today(), totalSoldQty: 17.5, dayDuration: 7 },
-      classification: { targetDays: 24, leadTimeDays: 4 },
+      supply: { asOfDate: '20261210', avgDailySales: 2.5, daysOfSupply: 5, limitUnits: 57.5, targetDays: 24, leadTimeDays: 4 },
     }))
     db = vi.fn(() => {
       const builder = {
@@ -268,7 +247,7 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     const body = await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()
     expect(body.suggestedLimit).toEqual({ maxCases: 2, targetDays: 24, leadTimeDays: 4 })
     expect(body.orderLimit).toBeUndefined()
-    getScanItemMetrics.mockResolvedValue({ master: null, sales: null, classification: null })
+    getScanItemMetrics.mockResolvedValue({ master: null, supply: null })
     expect((await (await fetch(`${baseUrl}/item?site=Rankin&upc=012345678905`)).json()).suggestedLimit).toBeNull()
   })
   it('saves the full quantity entered by store staff above the suggestion', async () => {
