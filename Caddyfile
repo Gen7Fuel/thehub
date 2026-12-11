@@ -30,6 +30,13 @@
         format console
         level DEBUG
     }
+    @deskSso path /login-auth/sso /login-auth/sso/*
+    log_skip @deskSso
+    @deskSsoSignIn {
+        path /login
+        query deskSsoInteraction=*
+    }
+    log_skip @deskSsoSignIn
     
     root * /usr/share/caddy/dist_current
 

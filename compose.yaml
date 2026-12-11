@@ -133,6 +133,12 @@ services:
     environment:
       - MONGO_URI=${MONGO_URI}
       - JWT_SECRET=${JWT_SECRET}
+      - DESK_SSO_ISSUER=${DESK_SSO_ISSUER:-}
+      - DESK_SSO_CLIENT_ID=${DESK_SSO_CLIENT_ID:-}
+      - DESK_SSO_CLIENT_SECRET=${DESK_SSO_CLIENT_SECRET:-}
+      - DESK_SSO_REDIRECT_URI=${DESK_SSO_REDIRECT_URI:-}
+      - DESK_SSO_JWKS=${DESK_SSO_JWKS:-}
+      - DESK_SSO_COOKIE_KEYS=${DESK_SSO_COOKIE_KEYS:-}
       - FORCE_COLOR=1
     volumes:
       - ./backend/models:/app/models:ro
