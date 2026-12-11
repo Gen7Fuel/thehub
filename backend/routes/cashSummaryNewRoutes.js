@@ -8,23 +8,18 @@ const {
   castAttributeValue,
 } = require('../utils/shiftAttributes')
 const Safesheet = require('../models/Safesheet')
-const { dailyCashCents, postDailyDeposit, findSafesheetLocation, getBankDepositSlipKey } = require('../services/safesheetLedger')
+const { postDailyDeposit, findSafesheetLocation, getBankDepositSlipKey } = require('../services/safesheetLedger')
 const LotteryModule = require('../models/Lottery')
 const Location = require('../models/Location')
 const Payable = require('../models/Payables');
 const Transactions = require('../models/Transactions');
 const Lottery = LotteryModule?.Lottery || LotteryModule?.default || LotteryModule
 const { DateTime } = require('luxon')
-const { parseSftReport } = require('../utils/parseSftReport')
-const { dateFromYMDLocal } = require('../utils/dateUtils')
-const { emailQueue } = require('../queues/emailQueue')
-const { generateCashSummaryPdf } = require('../utils/cashSummaryPdf')
+// Rollback-only dependencies for the paused Mongo Daily Deposit writer.
+// const { dateFromYMDLocal } = require('../utils/dateUtils')
+// const { dailyCashCents } = require('../services/safesheetLedger')
 const { usesLotteryAdjustedTotals } = require('../utils/cashSummaryLotteryAdjustments')
-const { generateEodReportPdf } = require('../utils/eodReport');
-const { generateChickenDelightEodReportPdf } = require('../utils/eodCDReportWavers');
 const { logChange } = require('../middleware/changeLogger')
-const { generateShiftReportsPdf } = require('../utils/shiftReportsPdf')
-const { generateLotteryImagesPdf } = require('../utils/lotteryImagesPdf')
 const { getRefundTransactions, getShiftEmployees } = require('../services/sqlService');
 const {
   buildArPaidReport,
@@ -39,17 +34,6 @@ const path = require('path')
 const router = express.Router()
 
 const CDN_BASE_URL = cdnServiceBaseUrl(process.env.CDN_BASE_URL || process.env.PUBLIC_CDN_BASE_URL || undefined)
-// const OFFICE_SFTP_API_BASE = 'http://24.50.55.130:5000' // Old direct SFTP proxy (deprecated)
-const OFFICE_SFTP_API_BASE = 'http://24.50.55.130:5000'
-const CASH_SUMMARY_EMAILS = (process.env.CASH_SUMMARY_EMAILS || 'reports@bosservicesltd.com')
-  .split(',')
-  .map(e => e.trim())
-  .filter(Boolean)
-// const CASH_SUMMARY_EMAILS = ('daksh@gen7fuel.com')
-//   .split(',')
-//   .map(e => e.trim())
-//   .filter(Boolean)
-
 async function fetchWithTimeout(url, opts = {}, ms = 15000) {
   const controller = new AbortController()
   const t = setTimeout(() => controller.abort(), ms)
@@ -95,59 +79,6 @@ async function getDepositSlipAttachment(req, site, businessDate, siteId) {
     }
   } catch (e) {
     console.warn('Deposit slip fetch failed:', e?.message || e)
-    return null
-  }
-}
-
-async function upsertDailyDepositForSiteDate(site, dateInput) {
-  try {
-    if (!site || !dateInput) return null
-    const d = new Date(dateInput)
-    if (Number.isNaN(d.getTime())) return null
-
-    const y = d.getFullYear()
-    const m = d.getMonth()
-    const day = d.getDate()
-    const start = new Date(y, m, day, 0, 0, 0, 0)
-    const end = new Date(y, m, day + 1, 0, 0, 0, 0)
-
-    // Aggregate total canadian_cash_collected for the site/day
-    const agg = await CashSummary.aggregate([
-      { $match: { site, date: { $gte: start, $lt: end } } },
-      { $group: { _id: null, total: { $sum: { $ifNull: ['$canadian_cash_collected', 0] } } } },
-    ])
-    const total = Number(agg[0]?.total || 0)
-    const roundedTotal = Math.round(total * 100) / 100
-
-    // Find or create Safesheet
-    let sheet = await Safesheet.findOne({ site })
-    if (!sheet) sheet = await Safesheet.create({ site, initialBalance: 0, entries: [] })
-
-    const sameDay = (dt) => dt >= start && dt < end
-
-    // Prefer the most recent "Daily Deposit" on that date
-    let idx = -1
-    for (let j = sheet.entries.length - 1; j >= 0; j--) {
-      const e = sheet.entries[j]
-      if (sameDay(new Date(e.date)) && e.description === 'Daily Deposit') { idx = j; break }
-    }
-
-    const ymd = `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-    const entryDate = dateFromYMDLocal(ymd)
-
-    if (idx >= 0) {
-      sheet.entries[idx].date = entryDate
-      sheet.entries[idx].description = 'Daily Deposit'
-      sheet.entries[idx].cashIn = roundedTotal
-      sheet.entries[idx].updatedAt = new Date()
-    } else {
-      sheet.entries.push({ date: entryDate, description: 'Daily Deposit', cashIn: roundedTotal })
-    }
-
-    await sheet.save()
-    return idx >= 0 ? sheet.entries[idx]._id : sheet.entries[sheet.entries.length - 1]._id
-  } catch (e) {
-    console.warn('Safesheet upsert failed:', e?.message || e)
     return null
   }
 }
@@ -889,6 +820,7 @@ router.post('/batch', async (req, res) => {
     let targetSite = items[0]?.site;
     let targetDateRaw = items[0]?.date;
     let targetBusinessDate = items[0]?.businessDate;
+    let depositError;
 
     if (!targetSite || !targetDateRaw || !targetBusinessDate) {
       const dbDoc = existingDocsMap.get(String(items[0]._id));
@@ -940,59 +872,66 @@ router.post('/batch', async (req, res) => {
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
 
-      // 4. Aggregate total canadian_cash_collected for the entire site & day from DB
-      const totalCanadianCashCollected = await dailyCashCents(targetSite, dateStr) / 100;
+      // Mongo Daily Deposit writes are paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
+      // // 4. Aggregate total canadian_cash_collected for the entire site & day from DB
+      // const totalCanadianCashCollected = await dailyCashCents(targetSite, dateStr) / 100;
+      //
+      // // 5. Find or create the Safesheet for this site
+      // let sheet = await Safesheet.findOne({ site: targetSite });
+      // if (!sheet) {
+      //   sheet = await Safesheet.create({
+      //     site: targetSite,
+      //     initialBalance: 0,
+      //     entries: [],
+      //   });
+      // }
+      //
+      // const sameDay = (d) => d >= start && d < end;
+      //
+      // // Search for an existing "Daily Deposit" entry on that date
+      // const idx = (() => {
+      //   for (let j = sheet.entries.length - 1; j >= 0; j--) {
+      //     const e = sheet.entries[j];
+      //     if (sameDay(new Date(e.date)) && e.description === 'Daily Deposit') {
+      //       return j;
+      //     }
+      //   }
+      //   return -1;
+      // })();
+      //
+      // const entryDate = dateFromYMDLocal(dateStr);
+      //
+      // if (idx >= 0) {
+      //   // Update existing entry
+      //   sheet.entries[idx].date = entryDate;
+      //   sheet.entries[idx].description = 'Daily Deposit';
+      //   sheet.entries[idx].cashIn = totalCanadianCashCollected;
+      //   sheet.entries[idx].updatedAt = new Date();
+      // } else {
+      //   // Add new entry
+      //   sheet.entries.push({
+      //     date: entryDate,
+      //     description: 'Daily Deposit',
+      //     cashIn: totalCanadianCashCollected,
+      //   });
+      // }
+      //
+      // await sheet.save();
 
-      // 5. Find or create the Safesheet for this site
-      let sheet = await Safesheet.findOne({ site: targetSite });
-      if (!sheet) {
-        sheet = await Safesheet.create({
-          site: targetSite,
-          initialBalance: 0,
-          entries: [],
-        });
-      }
-
-      const sameDay = (d) => d >= start && d < end;
-
-      // Search for an existing "Daily Deposit" entry on that date
-      const idx = (() => {
-        for (let j = sheet.entries.length - 1; j >= 0; j--) {
-          const e = sheet.entries[j];
-          if (sameDay(new Date(e.date)) && e.description === 'Daily Deposit') {
-            return j;
-          }
-        }
-        return -1;
-      })();
-
-      const entryDate = dateFromYMDLocal(dateStr);
-
-      if (idx >= 0) {
-        // Update existing entry
-        sheet.entries[idx].date = entryDate;
-        sheet.entries[idx].description = 'Daily Deposit';
-        sheet.entries[idx].cashIn = totalCanadianCashCollected;
-        sheet.entries[idx].updatedAt = new Date();
-      } else {
-        // Add new entry
-        sheet.entries.push({
-          date: entryDate,
-          description: 'Daily Deposit',
-          cashIn: totalCanadianCashCollected,
-        });
-      }
-
-      await sheet.save();
       try {
-        const legacyEntry = sheet.entries[idx >= 0 ? idx : sheet.entries.length - 1];
         await postDailyDeposit({
           site: targetSite,
           businessDate: dateStr,
-          legacyEntryId: legacyEntry?._id,
+          findLegacyEntryId: async () => {
+            const sheet = await Safesheet.findOne({ site: targetSite }).select('entries').lean();
+            return sheet?.entries?.findLast(entry => (
+              entry.description === 'Daily Deposit' && entry.date >= start && entry.date < end
+            ))?._id;
+          },
           actorId: req.user?._id,
         });
       } catch (error) {
+        depositError = error;
         console.warn(`PostgreSQL Daily Deposit failed for ${targetSite} on ${dateStr}:`, error.message);
       }
     }
@@ -1000,236 +939,21 @@ router.post('/batch', async (req, res) => {
     await logChange(req, {
       action: 'update', resourceType: 'cash-summary-shift', success: true, statusCode: 200,
       source: 'cash-summary.form',
-      message: `${updatedDocs.length} Cash Summary shifts updated${targetSite ? ` for ${targetSite}` : ''}${targetDateRaw ? ` on ${String(targetDateRaw).slice(0, 10)}` : ''}${targetSite && targetDateRaw ? '; daily Safesheet deposit synchronized' : ''}`,
+      message: `${updatedDocs.length} Cash Summary shifts updated${targetSite ? ` for ${targetSite}` : ''}${targetDateRaw ? ` on ${String(targetDateRaw).slice(0, 10)}` : ''}${depositError ? '; Daily Deposit sync failed' : ''}`,
       before: existingDocs, after: updatedDocs,
       bulk: { affectedCount: updatedDocs.length, truncated: updatedDocs.length > 25 },
       diffOptions: { maxChanges: 100, maxValueLength: 1500 },
     });
 
+    if (depositError) {
+      return res.status(503).json({ error: 'Shifts were saved, but the Daily Deposit could not be posted. Retry saving the form.' });
+    }
     res.json({ success: true, count: items.length });
   } catch (err) {
     console.error('Batch update shifts error:', err);
     res.status(500).json({ error: 'Failed to update daily cash summary shifts' });
   }
 });
-
-router.post('/', async (req, res) => {
-  try {
-    const userId = req.user._id;
-    if (!userId) {
-      return res.status(401).json({ error: 'User identification missing' });
-    }
-
-    const {
-      site,
-      shift_number,
-      date,
-      canadian_cash_collected,
-      item_sales,
-      cash_back,
-      loyalty,
-      cpl_bulloch,
-      exempted_tax,
-      payouts,
-      chequesCashedOut,
-      pinpadTotal,
-      pinpadPhoto,
-      isChickenDelight,
-      chickenDelightTips, // 👈 Destructured frontend payload key
-      tenders,          
-    } = req.body || {}
-
-    if (!shift_number) return res.status(400).json({ error: 'shift_number is required' })
-    if (!date) return res.status(400).json({ error: 'date is required' })
-
-    let values = {
-      canadian_cash_collected: norm(canadian_cash_collected),
-      item_sales: norm(item_sales),
-      cash_back: norm(cash_back),
-      loyalty: norm(loyalty),
-      cpl_bulloch: norm(cpl_bulloch),
-      report_canadian_cash: undefined,
-      payouts: norm(payouts),
-      chequesCashedOut: norm(chequesCashedOut),
-    }
-
-    let content = ''
-    let parsed = {}
-
-    // Enrich from Office SFTP API (HTTP proxy) instead of direct SFTP
-    if (site && shift_number) {
-      try {
-        const url = new URL(`/api/sftp/receive/${encodeURIComponent(shift_number)}`, OFFICE_SFTP_API_BASE)
-        url.searchParams.set('site', site)
-        url.searchParams.set('type', 'sft')
-
-        const resp = await fetchWithTimeout(url.toString())
-        if (resp.ok) {
-          const data = await resp.json()
-          content = String(data?.content || '').replace(/^\uFEFF/, '')
-          parsed = parseSftReport(content, site)
-
-          values = {
-            canadian_cash_collected: values.canadian_cash_collected, // keep user counted
-            item_sales: parsed.itemSales ?? values.item_sales,
-            cash_back: parsed.cashBack ?? values.cash_back,
-            loyalty: parsed.couponsAccepted ?? values.loyalty,
-            cpl_bulloch: parsed.dealGroupCplDiscounts ?? values.cpl_bulloch,
-            report_canadian_cash: parsed.canadianCash ?? values.report_canadian_cash,
-            payouts: parsed.payouts ?? values.payouts,
-          }
-        } else {
-          const msg = await resp.text().catch(() => `HTTP ${resp.status}`)
-          console.warn(`Office SFTP API returned ${resp.status}: ${msg}`)
-        }
-      } catch (e) {
-        console.warn(`Office SFTP enrichment failed for site ${site}:`, e?.message || e)
-      }
-    } else {
-      console.log("WARNING: Skipping Office SFTP enrichment due to missing site or shift_number")
-    }
-
-    // 💡 CHICKEN DELIGHT SPECIAL CALCULATIONS BLOCK
-    let finalTenders = [
-      { key: 'debit', value: norm(parsed.debit) },
-      { key: 'visa', value: norm(parsed.visa) },
-      { key: 'mastercard', value: norm(parsed.mastercard) },
-      { key: 'amex', value: norm(parsed.amex) }
-    ]
-
-    const isCDShift = isChickenDelight === true
-
-    if (isCDShift) {
-      // 1. Map tenders array directly from frontend payload values using global norm helper
-      if (Array.isArray(tenders)) {
-        finalTenders = tenders.map(t => ({
-          key: t.key,
-          value: norm(t.value)
-        }))
-      }
-
-      // 2. Calculate frontend tender sum
-      const frontendTendersSum = finalTenders.reduce((sum, t) => sum + (t.value || 0), 0)
-      
-      // 3. Extract tips value safely
-      const parsedTips = norm(chickenDelightTips) || 0
-
-      // 4. Formula: baseCashReport - (tendersSum - tips)
-      const baseCashReport = values.report_canadian_cash ?? 0
-      values.report_canadian_cash = baseCashReport - (frontendTendersSum - parsedTips)
-    }
-
-    // Build the document USING enriched & adjusted values
-    const doc = new CashSummary({
-      site,
-      shift_number: String(shift_number),
-      date: new Date(date),
-      createdBy: userId,
-      isChickenDelight: isCDShift,
-      chickenDelightTips: isCDShift ? norm(chickenDelightTips) : undefined, // 💾 Save tips value to DB
-      pinpadTotal: isCDShift ? undefined : norm(pinpadTotal), 
-      pinpadPhoto: typeof pinpadPhoto === 'string' ? pinpadPhoto : undefined,
-
-      // existing primary fields (now enriched)
-      canadian_cash_collected: values.canadian_cash_collected,
-      item_sales: values.item_sales,
-      cash_back: values.cash_back,
-      loyalty: values.loyalty,
-      cpl_bulloch: values.cpl_bulloch,
-      report_canadian_cash: values.report_canadian_cash, 
-      exempted_tax: isCDShift ? undefined : norm(exempted_tax), 
-      payouts: norm(values.payouts),
-      propaneSales: norm(parsed.propaneSales),
-      bingoSales: norm(parsed.bingoSales),
-      companyCoupon: norm(parsed.companyCoupon),
-
-      // Updated dynamic array pairing mapping
-      tenders: finalTenders,
-
-      fuelGrades: parsed.fuelGrades
-        ? Object.entries(parsed.fuelGrades).map(([gradeName, data]) => ({
-          grade: gradeName,
-          volume: norm(data.volume),
-          amount: norm(data.amount)
-        }))
-        : [],
-
-      arCustomers: Array.isArray(parsed.arCustomers)
-        ? parsed.arCustomers.map((cust) => ({
-          name: cust.name,
-          incurred: norm(cust.incurred),
-          paid: norm(cust.paid)
-        }))
-        : [],
-
-      gst: norm(parsed.gst),
-      pst: norm(parsed.pst),
-      tobaccoCig: norm(parsed.tobaccoCig),
-      tobaccoOthers: norm(parsed.tobaccoOthers),
-      chequesCashedOut: isCDShift ? undefined : norm(chequesCashedOut), 
-
-      // parsed SFT extras
-      fuelSales: norm(parsed.fuelSales),
-      dealGroupCplDiscounts: norm(parsed.dealGroupCplDiscounts),
-      fuelPriceOverrides: norm(parsed.fuelPriceOverrides),
-      parsedItemSales: norm(parsed.itemSales),
-      depositTotal: norm(parsed.depositTotal),
-      pennyRounding: norm(parsed.pennyRounding),
-      totalSales: norm(parsed.totalSales),
-      afdCredit: norm(parsed.afdCredit),
-      afdDebit: norm(parsed.afdDebit),
-      kioskCredit: norm(parsed.kioskCredit),
-      kioskDebit: norm(parsed.kioskDebit),
-      afdGiftCard: norm(parsed.afdGiftCard),
-      kioskGiftCard: norm(parsed.kioskGiftCard),
-      totalPos: norm(parsed.totalPos),
-      arIncurred: norm(parsed.arIncurred),
-      grandTotal: norm(parsed.grandTotal),
-      missedCpl: norm(parsed.missedCpl),
-      couponsAccepted: norm(parsed.couponsAccepted),
-      giftCertificates: norm(parsed.giftCertificates),
-      cashOffCoupons: norm(parsed.cashOffCoupons),
-      gasolineCoupons: norm(parsed.gasolineCoupons),
-      otherCoupons: norm(parsed.otherCoupons),
-      canadianCash: norm((parsed.canadianCash || 0) + (parsed.usCash || 0)),
-      cashOnHand: norm(parsed.cashOnHand),
-      parsedCashBack: norm(parsed.cashBack),
-      parsedPayouts: norm(parsed.payouts),
-      safedropsCount: norm(parsed.safedrops?.count),
-      safedropsAmount: norm(parsed.safedrops?.amount),
-      voidedTransactionsAmount: norm(parsed.voidedTransactionsAmount),
-      voidedTransactionsCount: norm(parsed.voidedTransactionsCount),
-      ...(typeof parsed.stationStart === 'string' ? { stationStart: parsed.stationStart } : {}),
-      ...(typeof parsed.stationEnd === 'string' ? { stationEnd: parsed.stationEnd } : {}),
-      lottoPayout: norm(parsed.lottoPayout),
-      onlineLottoTotal: norm(parsed.onlineLottoTotal),
-      instantLottTotal: norm(parsed.instantLottTotal),
-      dataWave: norm(parsed.dataWave),
-      feeDataWave: norm(parsed.feeDataWave),
-      unsettledPrepays: norm(parsed.unsettledPrepays),
-    })
-
-    const saved = await doc.save()
-    await upsertDailyDepositForSiteDate(site, date).catch(() => { })
-    await logChange(req, {
-      action: 'create', resourceType: 'cash-summary-shift', resourceId: saved._id,
-      success: true, statusCode: 201, source: 'cash-summary.form',
-      resourceLabel: `${saved.site} shift ${saved.shift_number} on ${new Date(saved.date).toISOString().slice(0, 10)}`,
-      before: null, after: saved.toObject(),
-      diffOptions: { maxChanges: 100, maxValueLength: 1500 },
-    })
-    res.status(201).json(saved)
-  } catch (err) {
-    console.error('CashSummary create error:', err)
-    res.status(500).json({ error: err.message || 'Failed to save CashSummary' })
-  }
-})
-
-function norm(v) {
-  if (v === '' || v == null) return undefined
-  const n = Number(v)
-  return Number.isNaN(n) ? undefined : n
-}
 
 router.get('/', async (req, res) => {
   try {
@@ -1393,220 +1117,6 @@ router.post('/lottery', async (req, res) => {
     res.status(500).json({ error: 'Failed to save lottery' })
   }
 })
-
-/* RETIRED: no local frontend caller. Kept commented for historical reference.
-router.post('/submit/to/safesheet', async (req, res) => {
-  try {
-    const userId = req.user._id;
-    if (!userId) {
-      return res.status(401).json({ error: 'User identification missing' });
-    }
-    const { site, date } = req.body || {}
-    if (!site) return res.status(400).json({ error: 'site is required' })
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
-      return res.status(400).json({ error: 'date (YYYY-MM-DD) is required' })
-    }
-
-    const [yy, mm, dd] = String(date).split('-').map(Number)
-    const start = new Date(yy, mm - 1, dd, 0, 0, 0, 0)
-    const end = new Date(yy, mm - 1, dd + 1, 0, 0, 0, 0)
-
-    // --- NEW: Lookup the site's province to determine if Manitoba ---
-    let isManitoba = false;
-    try {
-      // Accessing your location database directly on the backend
-      const loc = await Location.findOne({ site }).lean();
-      isManitoba = loc?.province?.trim().toLowerCase() === 'manitoba';
-    } catch (locErr) {
-      console.error('Backend location lookup for province failed:', locErr?.message || locErr);
-      isManitoba = false; // Fallback safely
-    }
-
-    // Aggregate total canadian_cash_collected for the site/day
-    const agg = await CashSummary.aggregate([
-      { $match: { site, date: { $gte: start, $lt: end } } },
-      { $group: { _id: null, total: { $sum: { $ifNull: ['$canadian_cash_collected', 0] } } } },
-    ])
-    const totalCanadianCashCollected = Math.round(Number(agg[0]?.total || 0) * 100) / 100
-
-    // Mark summaries as submitted (optional)
-    await CashSummary.updateMany(
-      { site, date: { $gte: start, $lt: end } },
-      { $set: { submitted: true } }
-    )
-
-    // Find or create Safesheet for site
-    let sheet = await Safesheet.findOne({ site })
-    if (!sheet) {
-      sheet = await Safesheet.create({ site, initialBalance: 0, entries: [] })
-    }
-
-    // Upsert a single entry for that calendar day, specifically "Daily Deposit"
-    const sameDay = (d) => d >= start && d < end
-
-    // Prefer the most recent "Daily Deposit" on that date
-    const idx = (() => {
-      for (let j = sheet.entries.length - 1; j >= 0; j--) {
-        const e = sheet.entries[j]
-        if (sameDay(new Date(e.date)) && e.description === 'Daily Deposit') return j
-      }
-      return -1
-    })()
-
-    const entryDate = dateFromYMDLocal(date)
-
-    if (idx >= 0) {
-      sheet.entries[idx].date = entryDate
-      sheet.entries[idx].description = 'Daily Deposit'
-      sheet.entries[idx].cashIn = totalCanadianCashCollected
-      sheet.entries[idx].updatedAt = new Date()
-    } else {
-      sheet.entries.push({
-        date: entryDate,
-        description: 'Daily Deposit',
-        cashIn: totalCanadianCashCollected,
-      })
-    }
-
-    await sheet.save()
-
-    await CashSummaryReport.findOneAndUpdate(
-      { site, date: start }, // normalized day start
-      { $set: { site, date: start, businessDate: String(date), submitted: true, submittedAt: new Date(), submittedBy: userId } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    )
-
-    // Respond to client first
-    const entryId = idx >= 0 ? sheet.entries[idx]._id : sheet.entries[sheet.entries.length - 1]._id
-    await logChange(req, {
-      action: 'update', resourceType: 'cash-summary-report',
-      success: true, statusCode: 200, source: 'cash-summary.report',
-      message: `Cash Summary for ${site} on ${date} submitted; Safesheet daily deposit set to ${totalCanadianCashCollected.toFixed(2)} and report delivery processing started`,
-      changes: [
-        { operation: 'replace', path: 'submitted', before: false, after: true },
-        { operation: idx >= 0 ? 'replace' : 'add', path: 'safesheet.dailyDeposit', after: totalCanadianCashCollected },
-        { operation: 'add', path: 'reportDelivery.status', after: 'processing-started' },
-      ],
-      changeSummary: { added: idx >= 0 ? 1 : 2, removed: 0, replaced: idx >= 0 ? 2 : 1, total: 3 },
-      bulk: { affectedCount: 1, truncated: false },
-    })
-    res.json({ site, date, cashIn: totalCanadianCashCollected, entryId })
-
-      // Background: generate PDFs and email them with optional deposit slip image
-      ; (async () => {
-        try {
-          // Load notes for this site+day and pass into PDF
-          const reportForPdf = await CashSummaryReport.findOne({ site, date: start }).lean()
-          const notes = reportForPdf?.notes || ''
-
-          // Cash Summary PDF
-          const cashSummaryPdf = await generateCashSummaryPdf({ site, date, isManitoba })
-
-          // Shift Reports PDF (all shifts for the date)
-          const shiftReportsPdf = await generateShiftReportsPdf({ site, date })
-
-          const depositSlip = await getDepositSlipAttachment(req, site, date)
-          //Lottery images pdf
-          const origin = (CDN_BASE_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '')
-
-          const lotteryImagesPdf = await generateLotteryImagesPdf({ site, date, origin })
-          const attachments = [
-            {
-              filename: `Cash-Summary-${site}-${date}.pdf`,
-              content: cashSummaryPdf,
-              contentType: 'application/pdf',
-            }
-          ]
-
-          if (lotteryImagesPdf) {
-            attachments.push({
-              filename: `Lottery-Datawave-Images-${site}-${date}.pdf`,
-              content: lotteryImagesPdf,
-              contentType: 'application/pdf',
-            })
-          }
-
-          if (shiftReportsPdf) {
-            attachments.push({
-              filename: `Shift-Reports-${site}-${date}.pdf`,
-              content: shiftReportsPdf,
-              contentType: 'application/pdf',
-            })
-          }
-
-          if (site === 'Wavers West' || site === 'Wavers East') {
-            try {
-              const eodWaversPdf = await generateEodReportPdf({ site, date, isManitoba });
-              attachments.push({
-                filename: `End-of-Day-Report-${site}-${date}.pdf`,
-                content: eodWaversPdf,
-                contentType: 'application/pdf',
-              });
-            } catch (eodErr) {
-              console.error('Failed generating customized Wavers EOD report attachment:', eodErr.message);
-            }
-            // Chicken Delight EOD Report - ONLY for Wavers West
-            if (site === 'Wavers West') {
-              try {
-                const eodChickenDelightPdf = await generateChickenDelightEodReportPdf({ site, date });
-                attachments.push({
-                  filename: `Chicken-Delight-End-of-Day-Report-${site}-${date}.pdf`,
-                  content: eodChickenDelightPdf,
-                  contentType: 'application/pdf',
-                });
-              } catch (cdErr) {
-                console.error('Failed generating Chicken Delight EOD report attachment:', cdErr.message);
-              }
-            }
-          }
-
-          if (depositSlip) attachments.push(depositSlip)
-
-          let cc = ['mohammad@gen7fuel.com', 'daksh@gen7fuel.com'];
-
-          const SITE_CC_MAP = {
-            Oliver: ['ZBaptiste@oib.ca'],
-            Osoyoos: ['ZBaptiste@oib.ca'],
-            'Wavers West': ['office@wavers.ca'],
-            'Wavers East': ['manager@boncommunitystore.ca'],
-          };
-
-          if (SITE_CC_MAP[site]) {
-            cc.push(...SITE_CC_MAP[site]);
-          }
-          const serializedAttachments = await Promise.all(
-            attachments.map(async (att) => ({
-              filename: att.filename,
-              content: await attachmentContentToBase64(att.content),
-              encoding: 'base64',
-              contentType: att.contentType,
-            }))
-          )
-          await emailQueue.add('sendCashSummaryEmail', {
-            to: CASH_SUMMARY_EMAILS.join(','),
-            cc,
-            // to: 'daksh@gen7fuel.com',
-            subject: `Daily Report – ${site} – ${date}`,
-            text: `Attached are the Cash Summary${shiftReportsPdf ? ', Shift Reports' : ''}${depositSlip ? ' and Bank Deposit Slip' : ''} for ${site} on ${date}.`,
-            attachments: serializedAttachments,
-          })
-
-          console.log(
-            'Cash Summary email sent:',
-            site,
-            date,
-            `[attachments: summary${shiftReportsPdf ? ', shifts' : ''}${depositSlip ? ', deposit-slip' : ''}]`
-          )
-        } catch (e) {
-          console.error('Cash Summary email/PDF failed:', e?.message || e)
-        }
-      })()
-  } catch (err) {
-    console.error('CashSummary submit error:', err)
-    return res.status(500).json({ error: 'Failed to submit' })
-  }
-})
-*/
 
 function startEndOfYmd(ymd) {
   const [yy, mm, dd] = String(ymd).split('-').map(Number)
@@ -2318,302 +1828,6 @@ router.get('/:id', async (req, res) => {
   } catch (err) {
     console.error('CashSummary get error:', err)
     res.status(500).json({ error: 'Failed to fetch CashSummary' })
-  }
-})
-
-router.put('/:id', async (req, res) => {
-  try {
-    const {
-      site,
-      shift_number,
-      date,
-      canadian_cash_collected,
-      item_sales,
-      cash_back,
-      loyalty,
-      cpl_bulloch,
-      exempted_tax,
-      report_canadian_cash,
-      chequesCashedOut,
-      pinpadTotal,
-      pinpadPhoto,
-      isChickenDelight,
-      chickenDelightTips, // 👈 Extract the new tips field from payload
-      tenders, 
-    } = req.body || {}
-
-    // 1️⃣ Load existing document
-    const existing = await CashSummary.findById(req.params.id).lean()
-    if (!existing) return res.status(404).json({ error: 'Not found' })
-
-    const finalSite = site ?? existing.site
-    const finalShiftNumber = shift_number ?? existing.shift_number
-    const finalDate = date ?? existing.date
-
-    if (!finalShiftNumber) return res.status(400).json({ error: 'shift_number is required' })
-    if (!finalDate) return res.status(400).json({ error: 'date is required' })
-
-    let enrichedValues = {}
-
-    // 3️⃣ Call Office API
-    if (site && shift_number) {
-      try {
-        const url = new URL(`/api/sftp/receive/${encodeURIComponent(finalShiftNumber)}`, OFFICE_SFTP_API_BASE)
-        url.searchParams.set('site', finalSite)
-        url.searchParams.set('type', 'sft')
-
-        const resp = await fetchWithTimeout(url.toString())
-        if (resp.ok) {
-          const data = await resp.json()
-          const content = String(data?.content || '').replace(/^\uFEFF/, '')
-          const parsed = parseSftReport(content, finalSite)
-
-          if (parsed) {
-            enrichedValues = {
-              item_sales: parsed.itemSales,
-              cash_back: parsed.cashBack,
-              loyalty: parsed.couponsAccepted,
-              cpl_bulloch: parsed.dealGroupCplDiscounts,
-              report_canadian_cash: parsed.canadianCash,
-              stationStart: parsed.stationStart,
-              stationEnd: parsed.stationEnd,
-              gst: parsed.gst,
-              pst: parsed.pst,
-              propaneSales: parsed.propaneSales,
-              bingoSales: parsed.bingoSales,
-              companyCoupon: parsed.companyCoupon,
-
-              tenders: [
-                { key: 'debit', value: norm(parsed.debit) },
-                { key: 'visa', value: norm(parsed.visa) },
-                { key: 'mastercard', value: norm(parsed.mastercard) },
-                { key: 'amex', value: norm(parsed.amex) }
-              ],
-
-              fuelGrades: parsed.fuelGrades
-                ? Object.entries(parsed.fuelGrades).map(([gradeName, data]) => ({
-                  grade: gradeName,
-                  volume: norm(data.volume),
-                  amount: norm(data.amount)
-                }))
-                : [],
-
-              arCustomers: Array.isArray(parsed.arCustomers)
-                ? parsed.arCustomers.map((cust) => ({
-                  name: cust.name,
-                  incurred: norm(cust.incurred),
-                  paid: norm(cust.paid)
-                }))
-                : [],
-              tobaccoCig: parsed.tobaccoCig,
-              tobaccoOthers: parsed.tobaccoOthers,
-
-              fuelSales: parsed.fuelSales,
-              dealGroupCplDiscounts: parsed.dealGroupCplDiscounts,
-              fuelPriceOverrides: parsed.fuelPriceOverrides,
-              parsedItemSales: parsed.itemSales,
-              depositTotal: parsed.depositTotal,
-              pennyRounding: parsed.pennyRounding,
-              totalSales: parsed.totalSales,
-              afdCredit: parsed.afdCredit,
-              afdDebit: parsed.afdDebit,
-              kioskCredit: parsed.kioskCredit,
-              kioskDebit: parsed.kioskDebit,
-              afdGiftCard: parsed.afdGiftCard,
-              kioskGiftCard: parsed.kioskGiftCard,
-              totalPos: parsed.totalPos,
-              arIncurred: parsed.arIncurred,
-              grandTotal: parsed.grandTotal,
-              missedCpl: parsed.missedCpl,
-              couponsAccepted: parsed.couponsAccepted,
-              giftCertificates: parsed.giftCertificates,
-              cashOffCoupons: parsed.cashOffCoupons,
-              gasolineCoupons: parsed.gasolineCoupons,
-              otherCoupons: parsed.otherCoupons,
-              canadianCash: (parsed.canadianCash || 0) + (parsed.usCash || 0),
-              cashOnHand: parsed.cashOnHand,
-              parsedCashBack: parsed.cashBack,
-              parsedPayouts: parsed.payouts,
-              payouts: parsed.payouts,
-              safedropsCount: parsed.safedrops?.count,
-              safedropsAmount: parsed.safedrops?.amount,
-              lottoPayout: parsed.lottoPayout,
-              onlineLottoTotal: parsed.onlineLottoTotal,
-              instantLottTotal: parsed.instantLottTotal,
-              dataWave: parsed.dataWave,
-              feeDataWave: parsed.feeDataWave,
-              voidedTransactionsAmount: parsed.voidedTransactionsAmount,
-              voidedTransactionsCount: parsed.voidedTransactionsCount,
-              unsettledPrepays: parsed.unsettledPrepays,
-            }
-          }
-        } else {
-          const msg = await resp.text().catch(() => `HTTP ${resp.status}`)
-          console.warn(`Office SFTP API returned ${resp.status}: ${msg}`)
-        }
-      } catch (e) {
-        console.warn(`Office SFTP enrichment failed for site ${site}:`, e?.message || e)
-      }
-    }
-
-    // 4️⃣ Merge final values — SFTP-parsed values always win over existing values
-    const ev = enrichedValues
-    const isCDShift = isChickenDelight === true ? true : (req.body.isChickenDelight === true ? true : (existing.isChickenDelight ?? false))
-
-    // Compute basic base values before processing any CD specific updates
-    let baseReportCash = norm(ev.report_canadian_cash ?? report_canadian_cash ?? existing.report_canadian_cash)
-    let finalTenders = ev.tenders ?? tenders ?? existing.tenders ?? []
-
-    // 💡 CHICKEN DELIGHT SPECIAL CALCULATIONS BLOCK
-    if (isCDShift) {
-      if (Array.isArray(tenders)) {
-        finalTenders = tenders.map(t => ({
-          key: t.key,
-          value: norm(t.value)
-        }))
-      }
-      const frontendTendersSum = finalTenders.reduce((sum, t) => sum + (t.value || 0), 0)
-      
-      const parsedTips = norm(chickenDelightTips ?? existing.chickenDelightTips) || 0
-
-      // ✅ FIX: Only subtract if we have a fresh raw value (from SFTP `ev` or explicit payload `report_canadian_cash`).
-      // If falling back to `existing.report_canadian_cash`, it's ALREADY subtracted—do NOT subtract again!
-      if (ev.report_canadian_cash !== undefined || report_canadian_cash !== undefined) {
-        const rawCashTotal = norm(ev.report_canadian_cash ?? report_canadian_cash) ?? 0
-        baseReportCash = rawCashTotal - (frontendTendersSum - parsedTips)
-      } else {
-        // Leave existing baseReportCash as-is when refetching without raw cash updates
-        baseReportCash = existing.report_canadian_cash
-      }
-    }
-
-    const finalValues = {
-      site: finalSite,
-      shift_number: String(finalShiftNumber),
-      date: new Date(finalDate),
-      isChickenDelight: isCDShift,
-      chickenDelightTips: isCDShift ? norm(chickenDelightTips ?? existing.chickenDelightTips) : undefined, // 💾 Save tips value to DB
-      pinpadTotal: isCDShift ? undefined : (norm(pinpadTotal) ?? existing.pinpadTotal),
-      pinpadPhoto: typeof pinpadPhoto === 'string' ? pinpadPhoto : existing.pinpadPhoto,
-
-      canadian_cash_collected: norm(canadian_cash_collected),
-
-      stationStart: ev.stationStart ?? (typeof req.body.stationStart === 'string' ? req.body.stationStart : undefined) ?? existing.stationStart,
-      stationEnd: ev.stationEnd ?? (typeof req.body.stationEnd === 'string' ? req.body.stationEnd : undefined) ?? existing.stationEnd,
-
-      item_sales: norm(ev.item_sales ?? item_sales ?? existing.item_sales),
-      cash_back: norm(ev.cash_back ?? cash_back ?? existing.cash_back),
-      loyalty: norm(ev.loyalty ?? loyalty ?? existing.loyalty),
-      cpl_bulloch: norm(ev.cpl_bulloch ?? cpl_bulloch ?? existing.cpl_bulloch),
-      report_canadian_cash: baseReportCash, 
-      chequesCashedOut: isCDShift ? undefined : (norm(chequesCashedOut) ?? existing.chequesCashedOut),
-      exempted_tax: isCDShift ? undefined : (norm(exempted_tax) ?? existing.exempted_tax),
-
-      tenders: finalTenders,
-      fuelGrades: ev.fuelGrades ?? existing.fuelGrades ?? [],
-      arCustomers: ev.arCustomers ?? existing.arCustomers ?? [],
-      companyCoupon: norm(ev.companyCoupon ?? existing.companyCoupon),
-
-      // All remaining SFTP-parsed fields
-      fuelSales: norm(ev.fuelSales ?? existing.fuelSales),
-      dealGroupCplDiscounts: norm(ev.dealGroupCplDiscounts ?? existing.dealGroupCplDiscounts),
-      fuelPriceOverrides: norm(ev.fuelPriceOverrides ?? existing.fuelPriceOverrides),
-      parsedItemSales: norm(ev.parsedItemSales ?? existing.parsedItemSales),
-      depositTotal: norm(ev.depositTotal ?? existing.depositTotal),
-      gst: norm(ev.gst ?? existing.gst),
-      pst: norm(ev.pst ?? existing.pst),
-      tobaccoCig: norm(ev.tobaccoCig ?? existing.tobaccoCig),
-      tobaccoOthers: norm(ev.tobaccoOthers ?? existing.tobaccoOthers),
-      propaneSales: norm(ev.propaneSales ?? existing.propaneSales),
-      bingoSales: norm(ev.bingoSales ?? existing.bingoSales),
-      pennyRounding: norm(ev.pennyRounding ?? existing.pennyRounding),
-      totalSales: norm(ev.totalSales ?? existing.totalSales),
-      afdCredit: norm(ev.afdCredit ?? existing.afdCredit),
-      afdDebit: norm(ev.afdDebit ?? existing.afdDebit),
-      kioskCredit: norm(ev.kioskCredit ?? existing.kioskCredit),
-      kioskDebit: norm(ev.kioskDebit ?? existing.kioskDebit),
-      afdGiftCard: norm(ev.afdGiftCard ?? existing.afdGiftCard),
-      kioskGiftCard: norm(ev.kioskGiftCard ?? existing.kioskGiftCard),
-      totalPos: norm(ev.totalPos ?? existing.totalPos),
-      arIncurred: norm(ev.arIncurred ?? existing.arIncurred),
-      grandTotal: norm(ev.grandTotal ?? existing.grandTotal),
-      missedCpl: norm(ev.missedCpl ?? existing.missedCpl),
-      couponsAccepted: norm(ev.couponsAccepted ?? existing.couponsAccepted),
-      giftCertificates: norm(ev.giftCertificates ?? existing.giftCertificates),
-      cashOffCoupons: norm(ev.cashOffCoupons ?? existing.cashOffCoupons),
-      gasolineCoupons: norm(ev.gasolineCoupons ?? existing.gasolineCoupons),
-      otherCoupons: norm(ev.otherCoupons ?? existing.otherCoupons),
-      canadianCash: norm(ev.canadianCash ?? existing.canadianCash),
-      cashOnHand: norm(ev.cashOnHand ?? existing.cashOnHand),
-      parsedCashBack: norm(ev.parsedCashBack ?? existing.parsedCashBack),
-      parsedPayouts: norm(ev.parsedPayouts ?? existing.parsedPayouts),
-      payouts: norm(ev.payouts ?? existing.payouts),
-      safedropsCount: norm(ev.safedropsCount ?? existing.safedropsCount),
-      safedropsAmount: norm(ev.safedropsAmount ?? existing.safedropsAmount),
-      lottoPayout: norm(ev.lottoPayout ?? req.body.lottoPayout ?? existing.lottoPayout),
-      onlineLottoTotal: norm(ev.onlineLottoTotal ?? req.body.onlineLottoTotal ?? existing.onlineLottoTotal),
-      instantLottTotal: norm(ev.instantLottTotal ?? req.body.instantLottTotal ?? existing.instantLottTotal),
-      dataWave: norm(ev.dataWave ?? req.body.dataWave ?? existing.dataWave),
-      feeDataWave: norm(ev.feeDataWave ?? req.body.feeDataWave ?? existing.feeDataWave),
-      voidedTransactionsAmount: norm(ev.voidedTransactionsAmount ?? req.body.voidedTransactionsAmount ?? existing.voidedTransactionsAmount),
-      voidedTransactionsCount: norm(ev.voidedTransactionsCount ?? req.body.voidedTransactionsCount ?? existing.voidedTransactionsCount),
-      unsettledPrepays: norm(ev.unsettledPrepays ?? req.body.unsettledPrepays ?? existing.unsettledPrepays),
-    }
-
-    // 5️⃣ Update and return
-    const updated = await CashSummary.findByIdAndUpdate(
-      req.params.id,
-      finalValues,
-      { new: true, runValidators: true }
-    ).lean()
-
-    // Auto-update Safesheet for the new site/date
-    const newSite = finalValues.site || existing.site
-    const newDate = finalValues.date
-    await upsertDailyDepositForSiteDate(newSite, newDate).catch(() => { })
-
-    // If site or date changed, also refresh the old site/date
-    const siteChanged = String(existing.site) !== String(newSite)
-    const dateChanged = new Date(existing.date).toDateString() !== new Date(newDate).toDateString()
-    if (siteChanged || dateChanged) {
-      await upsertDailyDepositForSiteDate(existing.site, existing.date).catch(() => { })
-    }
-
-    await logChange(req, {
-      action: 'update', resourceType: 'cash-summary-shift', resourceId: updated._id,
-      success: true, statusCode: 200, source: 'cash-summary.form',
-      resourceLabel: `${updated.site} shift ${updated.shift_number} on ${new Date(updated.date).toISOString().slice(0, 10)}`,
-      before: existing, after: updated,
-      diffOptions: { maxChanges: 100, maxValueLength: 1500 },
-    })
-    res.json(updated)
-  } catch (err) {
-    console.error('CashSummary update error:', err)
-    res.status(500).json({ error: 'Failed to update CashSummary' })
-  }
-})
-
-router.delete('/:id', async (req, res) => {
-  try {
-    const existing = await CashSummary.findById(req.params.id).lean()
-    if (!existing) return res.status(404).json({ error: 'Not found' })
-
-    await CashSummary.findByIdAndDelete(req.params.id)
-
-    // Refresh the daily deposit for the affected site/date
-    await upsertDailyDepositForSiteDate(existing.site, existing.date).catch(() => { })
-
-    await logChange(req, {
-      action: 'delete', resourceType: 'cash-summary-shift', resourceId: existing._id,
-      success: true, statusCode: 200, source: 'cash-summary.list',
-      resourceLabel: `${existing.site} shift ${existing.shift_number} on ${new Date(existing.date).toISOString().slice(0, 10)}`,
-      before: existing, after: null,
-      diffOptions: { maxChanges: 100, maxValueLength: 1500 },
-    })
-    res.json({ success: true, _id: req.params.id })
-  } catch (err) {
-    console.error('CashSummary delete error:', err)
-    res.status(500).json({ error: 'Failed to delete CashSummary' })
   }
 })
 

@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 export function PermissionUsersDialog({
@@ -26,6 +27,7 @@ export function PermissionUsersDialog({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [users, setUsers] = useState<PermissionUser[]>([]);
+  const [search, setSearch] = useState("");
   // current checked state, keyed by user _id
   const [checked, setChecked] = useState<Record<string, boolean>>({});
 
@@ -33,6 +35,7 @@ export function PermissionUsersDialog({
     if (!open || permId == null) return;
 
     let cancelled = false;
+    setSearch("");
     setLoading(true);
 
     usersApi
@@ -56,6 +59,14 @@ export function PermissionUsersDialog({
       cancelled = true;
     };
   }, [open, permId]);
+
+  const query = search.trim().toLowerCase();
+  const visibleUsers = query
+    ? users.filter((user) =>
+        [`${user.firstName} ${user.lastName}`, user.email, user.roleName]
+          .some((value) => value?.toLowerCase().includes(query))
+      )
+    : users;
 
   const handleDeselectAll = () => {
     setChecked((prev) =>
@@ -95,9 +106,17 @@ export function PermissionUsersDialog({
           <DialogTitle>Users with "{permissionName}"</DialogTitle>
         </DialogHeader>
 
+        <Input
+          type="search"
+          aria-label="Search permission users"
+          placeholder="Search by name, email, or role"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+
         <div className="flex items-center justify-between">
           <span className="text-sm text-gray-500">
-            {loading ? "Loading users..." : `${users.length} user(s)`}
+            {loading ? "Loading users..." : query ? `${visibleUsers.length} of ${users.length} users` : `${users.length} user(s)`}
           </span>
           <Button
             size="sm"
@@ -105,16 +124,16 @@ export function PermissionUsersDialog({
             onClick={handleDeselectAll}
             disabled={loading || users.length === 0}
           >
-            Deselect All
+            {query ? "Deselect All Users" : "Deselect All"}
           </Button>
         </div>
 
         <ScrollArea className="h-72 rounded-md border p-2">
-          {!loading && users.length === 0 && (
-            <p className="text-sm text-gray-500 p-2">No users found.</p>
+          {!loading && visibleUsers.length === 0 && (
+            <p className="text-sm text-gray-500 p-2">{query ? "No users match your search." : "No users found."}</p>
           )}
           <ul className="space-y-1">
-            {users.map((user) => (
+            {visibleUsers.map((user) => (
               <li
                 key={user._id}
                 className="flex items-center space-x-2 p-2 rounded hover:bg-gray-50"

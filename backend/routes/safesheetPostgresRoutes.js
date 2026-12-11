@@ -141,33 +141,31 @@ router.get('/site/:site', handle(async (req, res, siteId, now) => {
 
   const result = await getPg().raw(`
     WITH scoped AS (
-      SELECT *,
-        COALESCE('legacy:' || legacy_entry_id, 'entry:' || source_key) AS entry_key
-      FROM safesheet_ledger WHERE site_id = ?
-    ), site_entries AS (
-      SELECT *, MIN(id) OVER (PARTITION BY entry_key) AS first_id FROM scoped
+      SELECT id, entry_type, amount_cents, business_date, effective_at, assigned_date, deposit_slip_key,
+        COALESCE('legacy:' || legacy_entry_id, 'entry:' || source_key) AS entry_key,
+        reverses_entry_id IS NULL AND reversed_by_entry_id IS NULL AS active
+      FROM safesheet_ledger WHERE site_id = ? AND entry_type <> 'initial_balance'
     ), grouped AS (
       SELECT entry_key,
-        MIN(first_id) AS sort_id,
-        MIN(business_date) AS business_date,
-        MIN(effective_at) AS effective_at,
-        (ARRAY_AGG(description ORDER BY id))[1] AS description,
-        MAX(assigned_date) FILTER (WHERE entry_type = 'bank_deposit') AS assigned_date,
-        MAX(deposit_slip_key) FILTER (WHERE entry_type = 'bank_deposit') AS photo,
-        COALESCE(SUM(amount_cents) FILTER (WHERE entry_type = 'cash_in'), 0) AS cash_in,
-        COALESCE(-SUM(amount_cents) FILTER (WHERE entry_type = 'expense_out'), 0) AS expense_out,
-        COALESCE(-SUM(amount_cents) FILTER (WHERE entry_type = 'bank_deposit'), 0) AS bank_deposit,
-        SUM(amount_cents) AS net
-      FROM site_entries AS original
-      WHERE entry_type <> 'initial_balance' AND reverses_entry_id IS NULL
-        AND NOT EXISTS (SELECT 1 FROM site_entries WHERE reverses_entry_id = original.id)
+        MIN(id) AS sort_id,
+        MIN(id) FILTER (WHERE active) AS first_active_id,
+        MIN(business_date) FILTER (WHERE active) AS business_date,
+        MIN(effective_at) FILTER (WHERE active) AS effective_at,
+        MAX(assigned_date) FILTER (WHERE active AND entry_type = 'bank_deposit') AS assigned_date,
+        MAX(deposit_slip_key) FILTER (WHERE active AND entry_type = 'bank_deposit') AS photo,
+        COALESCE(SUM(amount_cents) FILTER (WHERE active AND entry_type = 'cash_in'), 0) AS cash_in,
+        COALESCE(-SUM(amount_cents) FILTER (WHERE active AND entry_type = 'expense_out'), 0) AS expense_out,
+        COALESCE(-SUM(amount_cents) FILTER (WHERE active AND entry_type = 'bank_deposit'), 0) AS bank_deposit,
+        SUM(amount_cents) FILTER (WHERE active) AS net
+      FROM scoped
       GROUP BY entry_key
+      HAVING COUNT(*) FILTER (WHERE active) > 0
     ), dated AS (
       SELECT *, CASE WHEN ? THEN COALESCE(assigned_date, business_date)
                      ELSE business_date END AS sort_date
       FROM grouped
     ), totals AS (
-      SELECT COALESCE((SELECT amount_cents FROM site_entries WHERE entry_type = 'initial_balance'), 0)
+      SELECT COALESCE((SELECT amount_cents FROM safesheet_ledger WHERE site_id = ? AND entry_type = 'initial_balance'), 0)
         AS initial, COALESCE(SUM(net) FILTER (WHERE sort_date < ?::date), 0) AS prior
       FROM dated
     ), visible AS (
@@ -178,13 +176,14 @@ router.get('/site/:site', handle(async (req, res, siteId, now) => {
       COALESCE((SELECT balance FROM visible ORDER BY sort_date DESC, effective_at DESC, sort_id DESC LIMIT 1),
                initial + prior) AS closing,
       COALESCE((SELECT JSON_AGG(JSON_BUILD_OBJECT(
-        '_id', entry_key, 'date', effective_at, 'businessDate', business_date,
-        'assignedDate', assigned_date, 'description', description, 'photo', photo,
+        '_id', entry_key, 'date', visible.effective_at, 'businessDate', visible.business_date,
+        'assignedDate', visible.assigned_date, 'description', detail.description, 'photo', photo,
         'cashIn', cash_in / 100, 'cashExpenseOut', expense_out / 100,
         'cashDepositBank', bank_deposit / 100, 'cashOnHandSafe', balance / 100
-      ) ORDER BY sort_date, effective_at, sort_id) FROM visible), '[]'::json) AS entries
+      ) ORDER BY sort_date, visible.effective_at, sort_id)
+        FROM visible JOIN safesheet_ledger AS detail ON detail.id = visible.first_active_id), '[]'::json) AS entries
     FROM totals
-  `, [siteId, req.query.sortAssigned === 'true', from, from, to]);
+  `, [siteId, req.query.sortAssigned === 'true', siteId, from, from, to]);
 
   const { initial, opening, closing, entries } = result.rows[0];
   res.json({

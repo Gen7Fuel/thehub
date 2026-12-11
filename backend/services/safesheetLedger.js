@@ -2,11 +2,13 @@ const { randomUUID } = require('node:crypto');
 const { DateTime } = require('luxon');
 const { getPg } = require('../config/pg');
 const Payable = require('../models/Payables');
-const Safesheet = require('../models/Safesheet');
+// Rollback-only dependency for the paused Mongo Safe Sheet writers.
+// const Safesheet = require('../models/Safesheet');
 const { CashSummary } = require('../models/CashSummaryNew');
 const Location = require('../models/Location');
 
 const table = 'safesheet_ledger';
+const dailyDepositCutoverDate = '2026-12-15';
 
 async function findSafesheetLocation(site) {
   return await Location.findOne({ stationName: site }).select('timezone').lean()
@@ -133,10 +135,12 @@ async function syncPayablePosting(payableId, actorId, { paymentMethodProvided })
       .whereNull('reverses_entry_id').whereNull('reversed_by_entry_id').orderBy('id').forUpdate();
     if (payable.paymentMethod !== 'safe') {
       for (const entry of await active) await reversePosting(trx, entry, actorId);
-      await Safesheet.updateMany(
-        { 'entries.payableId': payableId },
-        { $pull: { entries: { payableId } } },
-      );
+      // Mongo payout removal is paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
+      // await Safesheet.updateMany(
+      //   { 'entries.payableId': payableId },
+      //   { $pull: { entries: { payableId } } },
+      // );
+
       return;
     }
 
@@ -158,13 +162,15 @@ async function syncPayablePosting(payableId, actorId, { paymentMethodProvided })
       await trx(table).insert(replacement);
     }
 
-    // Keep the original Safe Sheet's UTC-midnight representation of payable dates.
-    const date = new Date(`${payable.date}T00:00:00.000Z`);
-    const mongoUpdate = await Safesheet.updateMany(
-      { 'entries.payableId': payableId },
-      { $set: { 'entries.$[entry].date': date, 'entries.$[entry].cashExpenseOut': cents / 100 } },
-      { arrayFilters: [{ 'entry.payableId': payableId }] },
-    );
+    // Mongo payout edits are paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
+    // // Keep the original Safe Sheet's UTC-midnight representation of payable dates.
+    // const date = new Date(`${payable.date}T00:00:00.000Z`);
+    // const mongoUpdate = await Safesheet.updateMany(
+    //   { 'entries.payableId': payableId },
+    //   { $set: { 'entries.$[entry].date': date, 'entries.$[entry].cashExpenseOut': cents / 100 } },
+    //   { arrayFilters: [{ 'entry.payableId': payableId }] },
+    // );
+
     if (!paymentMethodProvided) return;
 
     const location = await Location.findById(payable.location).select('stationName timezone').lean();
@@ -178,17 +184,19 @@ async function syncPayablePosting(payableId, actorId, { paymentMethodProvided })
         recorded_by: actorId == null ? null : String(actorId),
       });
     }
-    if (mongoUpdate.matchedCount === 0) {
-      await Safesheet.updateOne(
-        { site: location.stationName },
-        { $setOnInsert: { initialBalance: 0 } },
-        { upsert: true },
-      );
-      await Safesheet.updateOne(
-        { site: location.stationName, 'entries.payableId': { $ne: payableId } },
-        { $push: { entries: { date, description: posting.description, cashExpenseOut: cents / 100, payableId } } },
-      );
-    }
+    // Mongo payout restoration is paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
+    // if (mongoUpdate.matchedCount === 0) {
+    //   await Safesheet.updateOne(
+    //     { site: location.stationName },
+    //     { $setOnInsert: { initialBalance: 0 } },
+    //     { upsert: true },
+    //   );
+    //   await Safesheet.updateOne(
+    //     { site: location.stationName, 'entries.payableId': { $ne: payableId } },
+    //     { $push: { entries: { date, description: posting.description, cashExpenseOut: cents / 100, payableId } } },
+    //   );
+    // }
+
   });
 }
 
@@ -200,7 +208,7 @@ async function dailyCashCents(site, businessDate) {
   return Math.round(Number(result?.total ?? 0) * 100);
 }
 
-async function postDailyDeposit({ site, businessDate, legacyEntryId, actorId }) {
+async function postDailyDeposit({ site, businessDate, findLegacyEntryId, actorId }) {
   const location = await findSafesheetLocation(site);
   const day = location?.timezone && DateTime.fromISO(businessDate, { zone: location.timezone });
   if (!day?.isValid) throw new Error('Daily Deposit has an invalid location or business date');
@@ -217,7 +225,11 @@ async function postDailyDeposit({ site, businessDate, legacyEntryId, actorId }) 
     const originals = trx(table).where({ site_id: siteId, entry_type: 'cash_in' })
       .whereNull('reverses_entry_id').orderBy('id', 'desc').forUpdate();
     let previous = await originals.clone().where(source).first();
-    if (!previous && legacyEntryId) {
+    // Only pre-cutover business dates can have a backfilled Mongo deposit to claim.
+    const legacyEntryId = !previous && businessDate < dailyDepositCutoverDate
+      ? await findLegacyEntryId?.()
+      : null;
+    if (legacyEntryId) {
       previous = await originals.clone().where({
         legacy_entry_id: String(legacyEntryId), source_type: 'migration', business_date: businessDate,
       }).first();

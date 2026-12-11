@@ -4,7 +4,8 @@ const mongoose = require('mongoose');
 const { DateTime } = require('luxon');
 const Payable = require('../models/Payables');
 const Location = require('../models/Location');
-const Safesheet = require('../models/Safesheet');
+// Rollback-only dependency for the paused Mongo Safe Sheet writers.
+// const Safesheet = require('../models/Safesheet');
 const PayableVendorTag = require('../models/PayableVendorTag');
 const { logChange } = require('../middleware/changeLogger');
 const { getPermissionMap } = require('../utils/permissionStore');
@@ -205,32 +206,33 @@ router.post('/', async (req, res) => {
     const populatedPayable = await Payable.findById(savedPayable._id)
       .populate('location', 'stationName csoCode timezone');
     
-    if (paymentMethod == 'safe') {
-      try {
-        const siteName = populatedPayable?.location?.stationName
-        if (siteName) {
-          const entryDate = populatedPayable.date
-
-          let sheet = await Safesheet.findOne({ site: siteName })
-          if (!sheet) {
-            sheet = await Safesheet.create({ site: siteName, initialBalance: 0, entries: [] })
-          }
-
-          sheet.entries.push({
-            date: entryDate,
-            description: `Payout - ${vendorName}`,
-            cashExpenseOut: Number(populatedPayable.amount || 0),
-            payableId: savedPayable._id,
-          })
-          console.log('Entering into safesheet');
-          await sheet.save()
-        } else {
-          console.warn('Safesheet entry skipped: missing stationName on payable.location')
-        }
-      } catch (e) {
-        console.warn('Safesheet payable entry failed:', e?.message || e)
-      }
-    }
+    // Mongo payout creation is paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
+    // if (paymentMethod == 'safe') {
+    //   try {
+    //     const siteName = populatedPayable?.location?.stationName
+    //     if (siteName) {
+    //       const entryDate = populatedPayable.date
+    //
+    //       let sheet = await Safesheet.findOne({ site: siteName })
+    //       if (!sheet) {
+    //         sheet = await Safesheet.create({ site: siteName, initialBalance: 0, entries: [] })
+    //       }
+    //
+    //       sheet.entries.push({
+    //         date: entryDate,
+    //         description: `Payout - ${vendorName}`,
+    //         cashExpenseOut: Number(populatedPayable.amount || 0),
+    //         payableId: savedPayable._id,
+    //       })
+    //       console.log('Entering into safesheet');
+    //       await sheet.save()
+    //     } else {
+    //       console.warn('Safesheet entry skipped: missing stationName on payable.location')
+    //     }
+    //   } catch (e) {
+    //     console.warn('Safesheet payable entry failed:', e?.message || e)
+    //   }
+    // }
 
     if (savedPayable.paymentMethod === 'safe') {
       try {
@@ -290,7 +292,6 @@ router.put('/:id', async (req, res) => {
 
     const updateData = {};
     if (vendorName !== undefined) updateData.vendorName = vendorName;
-    if (location !== undefined) updateData.location = location;
     if (notes !== undefined) updateData.notes = notes;
     if (paymentMethod !== undefined) updateData.paymentMethod = paymentMethod;
     if (amount !== undefined) updateData.amount = amount;
@@ -305,6 +306,15 @@ router.put('/:id', async (req, res) => {
     }
 
     const before = await Payable.findById(req.params.id).lean();
+    if (!before) return res.status(404).json({ error: 'Payable not found' });
+
+    if (location !== undefined) {
+      const requestedLocationId = location?._id ?? location;
+      if (!mongoose.isObjectIdOrHexString(requestedLocationId) ||
+          String(requestedLocationId).toLowerCase() !== String(before.location)) {
+        return res.status(400).json({ error: 'The site cannot be changed on an existing payable.' });
+      }
+    }
 
     const updateOptions = { new: true, runValidators: true };
 
@@ -387,14 +397,16 @@ router.delete('/:id', async (req, res) => {
     await getPg().transaction(async trx => {
       // Look up the source ID even if the payable's current method has changed.
       await reversePayablePostings(trx, payable._id, req.user?._id);
-      try {
-        await Safesheet.findOneAndUpdate(
-          { 'entries.payableId': payable._id },
-          { $pull: { entries: { payableId: payable._id } } }
-        );
-      } catch {
-        throw new Error('Failed to remove linked safesheet entry; payable was not deleted.');
-      }
+      // Mongo payout removal is paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
+      // try {
+      //   await Safesheet.findOneAndUpdate(
+      //     { 'entries.payableId': payable._id },
+      //     { $pull: { entries: { payableId: payable._id } } }
+      //   );
+      // } catch {
+      //   throw new Error('Failed to remove linked safesheet entry; payable was not deleted.');
+      // }
+
       await Payable.findByIdAndDelete(payable._id);
     });
 
