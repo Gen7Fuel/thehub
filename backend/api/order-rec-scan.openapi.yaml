@@ -187,30 +187,31 @@ components:
           type: number
           nullable: true
           description: >-
-            On-hand units divided by avgDailySales, rounded to one decimal for display.
-            Negative inventory displays as zero days.
-            Null when on-hand units are unavailable or average daily sales are unavailable or zero.
+            [DOS] from the latest CSO.SuggestedLimitQty row for this store and item, rounded to one decimal.
+            Negative values display as zero days. The view's on-hand figure can differ from onHandQty.
+            Null when the view has no value or avgDailySales is zero.
         avgDailySales:
           type: number
           nullable: true
-          description: Total Sold Qty divided by Day_Duration from the latest Last7 row in CSO.Inventory_TimeFrame for this store and item.
+          description: "[ADS] from the same CSO.SuggestedLimitQty row."
         noRecentSales:
           type: boolean
-          description: True when the selected Last7 sales data establishes zero units sold.
+          description: True when that row has an average daily sales figure of zero.
         salesAsOf:
           type: string
           nullable: true
-          description: Date (YYYY-MM-DD) of the sales row used for avgDailySales.
+          description: Date (YYYY-MM-DD) of that row.
         suggestedLimit:
           type: object
           nullable: true
           description: >-
-            Advisory number of whole cases. Compute units as avgDailySales multiplied by the sum of
-            targetDays and leadTimeDays, minus onHandQty. Clamp to zero, divide by units per case,
-            and round down. TS and LT come from CSO.ABC_Classification. Null when an input is
-            unavailable or average daily sales are zero. Users may exceed the suggestion.
+            Advisory number of whole cases. Read as units from [Suggested Limit Qty] in the latest
+            CSO.SuggestedLimitQty row for this store and item, then divided by units per case, rounded
+            down and clamped to zero. The view owns the formula and its sales period and on-hand figure,
+            which can differ from onHandQty. Null when the view has no quantity or
+            units per case are unknown. Users may exceed the suggestion.
           required: [maxCases, targetDays, leadTimeDays]
           properties:
             maxCases: { type: integer, minimum: 0 }
-            targetDays: { type: number, minimum: 0 }
-            leadTimeDays: { type: number, minimum: 0 }
+            targetDays: { type: number, nullable: true, minimum: 0 }
+            leadTimeDays: { type: number, nullable: true, minimum: 0 }

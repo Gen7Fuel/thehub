@@ -916,11 +916,11 @@ async function getInventoryOnHandForActiveUPCsAndStation(upcs = [], stationSk) {
 }
 
 /**
- * Read-only cost, Last7 sales inputs, and ABC ordering figures for one scanned item.
+ * Read-only cost and reorder figures (sales rate, days of supply, suggested limit) for one scanned item.
  * Errors let the caller show the figures as unavailable.
  * @param {string} stationSk - Station_SK (the location's CSO code)
  * @param {string} upc - item_bk UPC
- * @returns {Promise<{ master: object|null, sales: object|null, classification: object|null }>}
+ * @returns {Promise<{ master: object|null, supply: object|null }>}
  */
 async function getScanItemMetrics(stationSk, upc) {
   const itemUpc = String(upc);
@@ -937,20 +937,16 @@ async function getScanItemMetrics(stationSk, upc) {
     FROM [CSO].[Master_Item]
     WHERE [Station_SK] = @stationSk AND [UPC] = @upc;
 
-    SELECT TOP (1) [UPC] AS upc, [Date_SK] AS asOfDate,
-      [Total Sold Qty] AS totalSoldQty, [Day_Duration] AS dayDuration
-    FROM [CSO].[Inventory_TimeFrame]
-    WHERE [Station_SK] = @stationSk AND [UPC] = @upc AND [Time Frame] = 'Last7'
-    ORDER BY [Date_SK] DESC;
-
-    SELECT TOP (1) [UPC] AS upc, [TS] AS targetDays, [LT] AS leadTimeDays
-    FROM [CSO].[ABC_Classification]
+    SELECT TOP (1) [UPC] AS upc, [Date_SK] AS asOfDate, [ADS] AS avgDailySales,
+      [DOS] AS daysOfSupply, [Suggested Limit Qty] AS limitUnits,
+      [TS] AS targetDays, [LT] AS leadTimeDays
+    FROM [CSO].[SuggestedLimitQty]
     WHERE [Station_SK] = @stationSk AND [UPC] = @upc
-    ORDER BY [To Date] DESC, [From Date] DESC;
+    ORDER BY [Date_SK] DESC;
   `);
-  const [masterRows = [], salesRows = [], classificationRows = []] = result.recordsets || [];
+  const [masterRows = [], supplyRows = []] = result.recordsets || [];
   const findItem = rows => rows.findLast(row => String(row.upc).trim() === itemUpc) ?? null;
-  return { master: findItem(masterRows), sales: findItem(salesRows), classification: findItem(classificationRows) };
+  return { master: findItem(masterRows), supply: findItem(supplyRows) };
 }
 
 /**
