@@ -9,8 +9,6 @@
  * Use --legacy-timezone=Zone/Name if the API that wrote the old Daily
  * Deposits used a timezone other than UTC.
  */
-require('dotenv').config({ quiet: true });
-
 const mongoose = require('mongoose');
 const { DateTime } = require('luxon');
 const { getPg } = require('../config/pg');
@@ -134,31 +132,58 @@ function translateSheet(sheet, location, legacyTimezone) {
   }, ...movements];
 }
 
-async function importSheets(sheets, locations, legacyTimezone, trx) {
+class SafeSheetBackfillError extends Error {}
+
+async function importSheets(sheets, locations, legacyTimezone, trx, onSite = console.log) {
   const seenSiteIds = new Set();
   let inserted = 0;
   let totalRows = 0;
   for await (const sheet of sheets) {
     const location = locations.get(normalizeName(sheet.site));
-    if (!location) throw new Error(`Missing or ambiguous Location for Safe Sheet "${sheet.site}"`);
+    if (!location) throw new SafeSheetBackfillError(`Missing or ambiguous Location for Safe Sheet "${sheet.site}".`);
     const siteId = String(location._id);
-    if (seenSiteIds.has(siteId)) throw new Error(`Multiple Safe Sheets map to Location ${siteId}`);
+    if (seenSiteIds.has(siteId)) throw new SafeSheetBackfillError(`Multiple Safe Sheets map to Location ${siteId}.`);
     seenSiteIds.add(siteId);
 
-    const rows = translateSheet(sheet, location, legacyTimezone);
+    let rows;
+    try {
+      rows = translateSheet(sheet, location, legacyTimezone);
+    } catch (error) {
+      throw new SafeSheetBackfillError(`Could not translate "${sheet.site}": ${error.message}`, { cause: error });
+    }
     totalRows += rows.length;
     const closingCents = rows.reduce((total, row) => total + BigInt(row.amount_cents), 0n);
-    console.log(`${sheet.site} (${siteId}): ${rows.length} rows, closing balance ${closingCents} cents.`);
+    onSite(`${sheet.site} (${siteId}): ${rows.length} rows, closing balance ${closingCents} cents.`);
     if (!trx) continue;
     for (let offset = 0; offset < rows.length; offset += batchSize) {
       const saved = await trx('safesheet_ledger')
         .insert(rows.slice(offset, offset + batchSize))
         .onConflict('posting_key').ignore()
-        .returning('id');
+        .returning('id').catch(error => {
+          if (error.constraint === 'safesheet_ledger_initial_balance_idx') {
+            throw new SafeSheetBackfillError(`"${sheet.site}" already has an opening balance under a different posting key. Compare its PostgreSQL and Mongo opening balances before retrying.`, { cause: error });
+          }
+          throw error;
+        });
       inserted += saved.length;
     }
   }
   return { inserted, totalRows, sites: seenSiteIds.size };
+}
+
+async function backfillSafeSheetLedger({ apply = false, legacyTimezone = 'UTC', onSite } = {}) {
+  if (!DateTime.now().setZone(legacyTimezone).isValid) throw new Error('Invalid legacy timezone');
+  const locations = indexLocations(await Location.find().select('stationName site timezone').lean());
+  const sheets = Safesheet.find().sort({ site: 1, _id: 1 }).lean().cursor();
+  try {
+    if (!apply) return await importSheets(sheets, locations, legacyTimezone, undefined, onSite);
+    return await getPg().transaction(async trx => {
+      await trx.raw("SELECT pg_advisory_xact_lock(hashtext('safesheet-ledger-backfill'))");
+      return importSheets(sheets, locations, legacyTimezone, trx, onSite);
+    });
+  } finally {
+    await sheets.close();
+  }
 }
 
 async function run(args) {
@@ -174,12 +199,8 @@ async function run(args) {
   const db = apply ? getPg() : null;
   try {
     await mongoose.connect(process.env.MONGO_URI, { autoIndex: false, autoCreate: false });
-    const locations = indexLocations(await Location.find().select('stationName site timezone').lean());
-    const sheets = Safesheet.find().sort({ site: 1, _id: 1 }).lean().cursor();
     console.log(`${apply ? 'Apply' : 'Dry run'} (legacy Daily Deposit timezone: ${legacyTimezone})`);
-    const result = db
-      ? await db.transaction((trx) => importSheets(sheets, locations, legacyTimezone, trx))
-      : await importSheets(sheets, locations, legacyTimezone);
+    const result = await backfillSafeSheetLedger({ apply, legacyTimezone });
     console.log(`Mapped ${result.totalRows} ledger rows across ${result.sites} sites.`);
     if (apply) {
       console.log(`Inserted ${result.inserted}; skipped ${result.totalRows - result.inserted} existing posting keys.`);
@@ -190,10 +211,11 @@ async function run(args) {
 }
 
 if (require.main === module) {
+  require('dotenv').config({ quiet: true });
   run(process.argv.slice(2)).catch((error) => {
     console.error('Safe Sheet ledger backfill failed:', error.message);
     process.exitCode = 1;
   });
 }
 
-module.exports = { indexLocations, translateSheet, importSheets };
+module.exports = { indexLocations, translateSheet, importSheets, backfillSafeSheetLedger, SafeSheetBackfillError };
