@@ -168,7 +168,7 @@ function App() {
               )}
               {access?.accounting?.safesheet?.value && (
                 <>
-                  {/* <NavButton to="/safesheet" label="Safesheet" icon={ShieldCheck} theme="amber" search={{ site: user?.location }} /> */}
+                  <NavButton to="/safesheet" label="Safesheet" icon={ShieldCheck} theme="amber" search={{ site: user?.location }} />
                   <NavButton to="/safesheetPostgres" label="Safesheet" icon={ShieldCheck} theme="amber" search={{ site: user?.location }} />
                 </>
               )}
