@@ -31,9 +31,10 @@ describe('dashboardService request metadata', () => {
       params: { site: 'Rankin', startDate: '2026-10-20', endDate: '2026-10-26' },
       headers: expect.objectContaining({ 'X-Action-Source': 'dashboard.order-recs' }),
     }))
-    expect(mocks.get).toHaveBeenNthCalledWith(3, '/safesheets/site/Rankin/daily-balances', expect.objectContaining({
+    expect(mocks.get).toHaveBeenNthCalledWith(3, '/safesheet-postgres/site/Rankin/daily-balances', expect.objectContaining({
       params: { from: '2026-10-01', to: '2026-10-21' },
       headers: expect.objectContaining({
+        'X-Required-Permission': 'dashboard',
         'X-Action-Source': 'dashboard.safesheet',
         'X-Action-Resource': 'safesheet-balance',
       }),

@@ -54,7 +54,7 @@ describe('cashSummaryService request metadata', () => {
   it('uses the shared Safesheet API for over-short balances', async () => {
     await cashSummaryService.getSafesheetBalances('Rankin', '2026-10-01', '2026-10-28')
 
-    expect(mocks.get).toHaveBeenCalledWith('/safesheets/site/Rankin/daily-balances', expect.objectContaining({
+    expect(mocks.get).toHaveBeenCalledWith('/safesheet-postgres/site/Rankin/daily-balances', expect.objectContaining({
       params: { from: '2026-10-01', to: '2026-10-28' },
       headers: expect.objectContaining({
         'X-Required-Permission': 'accounting.cashSummary.overShortReport',

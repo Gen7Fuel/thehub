@@ -517,6 +517,7 @@ function RouteComponent() {
                           <PopoverContent className="w-auto p-0" align="end">
                             <Calendar
                               mode="single"
+                              required
                               selected={payable.date ? ymdToLocalDate(payable.date) : new Date(payable.createdAt)}
                               onSelect={(day) => {
                                 if (day) updatePayableDate(payable._id, day)

@@ -45,10 +45,10 @@ export const sitesApi = {
   },
 
   async hasSafesheet(stationName: string): Promise<boolean> {
-    return safesheetsApi.exists(stationName, actionConfig('read', 'safesheet', `Safesheet availability checked while configuring ${stationName}`))
+    return safesheetsApi.exists(stationName, actionConfig('read', 'safesheet', `Safesheet availability checked while configuring ${stationName}`), '/safesheet-postgres')
   },
 
   async createSafesheet(stationName: string, initialBalance: number): Promise<void> {
-    await safesheetsApi.create(stationName, initialBalance, actionConfig('create', 'safesheet', `Safesheet creation requested while configuring ${stationName}`))
+    await safesheetsApi.create(stationName, initialBalance, actionConfig('create', 'safesheet', `Safesheet creation requested while configuring ${stationName}`), '/safesheet-postgres')
   },
 }

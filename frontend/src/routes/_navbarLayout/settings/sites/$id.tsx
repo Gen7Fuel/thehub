@@ -123,7 +123,7 @@ interface LocationForm {
 function RouteComponent() {
   const [showDialog, setShowDialog] = useState(false);
   const [initialBalance, setInitialBalance] = useState("");
-  const [hasSafesheet, setHasSafesheet] = useState(false);
+  const [hasInitialSafeBalance, setHasInitialSafeBalance] = useState<boolean | null>(null);
   const [managerEmails, setManagerEmails] = useState<string[]>([]);
   const [managerDialogOpen, setManagerDialogOpen] = useState(false);
 
@@ -195,6 +195,7 @@ function RouteComponent() {
   }, []);
 
   const fetchLocation = async () => {
+    setHasInitialSafeBalance(null);
     if (!access?.settings?.value) {
       setLocation(null);
       navigate({ to: "/no-access" });
@@ -206,7 +207,7 @@ function RouteComponent() {
       setLocation(locData);
 
       if (locData?.stationName) {
-        setHasSafesheet(await sitesApi.hasSafesheet(locData.stationName));
+        setHasInitialSafeBalance(await sitesApi.hasSafesheet(locData.stationName));
       }
     } catch (error) {
       console.error("Error fetching location:", error);
@@ -276,14 +277,15 @@ function RouteComponent() {
     }
   };
 
-  const handleGenerateSafesheet = async () => {
-    if (!initialBalance) return alert("Please enter an initial balance.");
+  const handleAddInitialSafeBalance = async () => {
+    if (!initialBalance) return alert("Please enter an initial safe balance.");
     try {
       if (!location?.stationName) return;
       await sitesApi.createSafesheet(location.stationName, Number(initialBalance));
 
-      alert(`Safesheet created successfully for ${location?.stationName}`);
-      setHasSafesheet(true);
+      alert(`Initial safe balance added for ${location.stationName}.`);
+      setHasInitialSafeBalance(true);
+      setInitialBalance("");
       setShowDialog(false);
     } catch (err: any) {
       if (isApiError(err) && err.status === 403) {
@@ -291,7 +293,7 @@ function RouteComponent() {
         return;
       }
       console.error(err);
-      alert(err instanceof Error ? err.message : "Failed to create safesheet.");
+      alert(err instanceof Error ? err.message : "Failed to add the initial safe balance.");
     }
   };
 
@@ -580,13 +582,13 @@ function RouteComponent() {
                 Assigned Users ({selectedUsers.length})
               </Button>
 
-              {!hasSafesheet && (
+              {hasInitialSafeBalance === false && (
                 <Button
                   variant="default"
                   type="button"
                   onClick={() => setShowDialog(true)}
                 >
-                  Generate Safesheet
+                  Add Initial Safe Balance
                 </Button>
               )}
 
@@ -1122,7 +1124,7 @@ function RouteComponent() {
       <Dialog open={showDialog} onOpenChange={setShowDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Generate Safesheet</DialogTitle>
+            <DialogTitle>Add Initial Safe Balance</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <Label>Initial Balance</Label>
@@ -1137,7 +1139,7 @@ function RouteComponent() {
             <Button onClick={() => setShowDialog(false)} variant="outline">
               Cancel
             </Button>
-            <Button onClick={handleGenerateSafesheet}>Generate</Button>
+            <Button onClick={handleAddInitialSafeBalance}>Add Initial Safe Balance</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

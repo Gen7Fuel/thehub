@@ -126,6 +126,7 @@ export default function Navbar() {
   const isDashboard = matchRoute({ to: '/dashboard', fuzzy: true })
   const isSupport = matchRoute({ to: '/support', fuzzy: true })
   const isSafesheet = matchRoute({ to: '/safesheet', fuzzy: true })
+  const isSafesheetPostgres = matchRoute({ to: '/safesheetPostgres', fuzzy: true })
   const isCashRec = matchRoute({ to: '/cash-rec', fuzzy: true })
   const isFuelRec = matchRoute({ to: '/fuel-rec', fuzzy: true })
 
@@ -145,6 +146,7 @@ export default function Navbar() {
     if (isAudit) return 'Station Audits'
     if (isDashboard) return 'Dashboard'
     if (isSupport) return 'Support'
+    if (isSafesheetPostgres) return 'Safesheet New'
     if (isSafesheet) return 'Safesheet'
     if (isCashRec) return 'Cash Rec'
     if (isFuelRec) return 'Fuel Rec'
@@ -416,6 +418,7 @@ export default function Navbar() {
       case 'cash-summary':
         return { title: 'Cash Summary', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/cash-summary-Sm6CWBVpgi` };
       case 'safesheet':
+      case 'safesheet new':
         return { title: 'Safesheet Guide', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/safesheet-NasYIFjhzC` };
       case 'cash-rec':
         return { title: 'Cash Reconciliation', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/cash-rec-eUeiKLLjg6` };

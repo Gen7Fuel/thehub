@@ -15,6 +15,7 @@ interface PermissionNode {
 interface Permission {
   _id?: string;
   module_name: string;
+  module_permId?: number;
   structure: PermissionNode[];
 }
 
@@ -29,7 +30,7 @@ export function PermissionTree({
   // const [oldModuleName] = useState(permission.module_name);
   const [structure, setStructure] = useState<PermissionNode[]>(permission.structure || []);
   const [focusedPath, setFocusedPath] = useState<number[] | null>(null);
-  const [usersDialogNode, setUsersDialogNode] = useState<PermissionNode | null>(null);
+  const [usersDialogNode, setUsersDialogNode] = useState<Pick<PermissionNode, "name" | "permId"> | null>(null);
   const isCamelCase = (str: string) => /^[a-z][A-Za-z0-9]*$/.test(str);
 
 
@@ -155,6 +156,19 @@ export function PermissionTree({
   // Helper: get top-level index
   const getRootIndex = (path: number[]) => path[0];
 
+  const renderUsersButton = (name: string, permId?: number) => (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={() => setUsersDialogNode({ name, permId })}
+      disabled={permId == null}
+      title={permId != null ? "See users with this permission" : "Save the permission first"}
+    >
+      <Users size={14} /> See Users
+    </Button>
+  );
+
   // Recursive render
   const renderTree = (nodes: PermissionNode[], path: number[] = []) => (
     <ul className="space-y-2 ml-4">
@@ -194,15 +208,7 @@ export function PermissionTree({
                 )}
               </div>
 
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => setUsersDialogNode(node)}
-                disabled={!node.permId}
-                title={node.permId ? "See users with this permission" : "Save the permission first"}
-              >
-                <Users size={14} /> See Users
-              </Button>
+              {renderUsersButton(node.name, node.permId)}
               <Button size="sm" variant="outline" onClick={() => addChildNode(currentPath)}>
                 <Plus size={14} />
               </Button>
@@ -224,17 +230,20 @@ export function PermissionTree({
 
       <div>
         <label className="block text-gray-700 mb-1 font-medium">Module Name</label>
-        <div className="flex flex-col space-y-1 w-1/2">
-          <Input
-            value={camelCaseToCapitalized(moduleName)} // show backend value
-            onChange={(e) => setModuleName(e.target.value)} // user can type freely
-            placeholder="Module Name"
-          />
-          {moduleName && (
-            <span className="text-xs text-gray-500 italic ml-1">
-              "{toCamelCase(moduleName)}" {/* show camelCase equivalent */}
-            </span>
-          )}
+        <div className="flex items-start gap-2">
+          <div className="flex flex-col space-y-1 w-1/2">
+            <Input
+              value={camelCaseToCapitalized(moduleName)} // show backend value
+              onChange={(e) => setModuleName(e.target.value)} // user can type freely
+              placeholder="Module Name"
+            />
+            {moduleName && (
+              <span className="text-xs text-gray-500 italic ml-1">
+                "{toCamelCase(moduleName)}" {/* show camelCase equivalent */}
+              </span>
+            )}
+          </div>
+          {renderUsersButton(permission.module_name, permission.module_permId)}
         </div>
       </div>
 
