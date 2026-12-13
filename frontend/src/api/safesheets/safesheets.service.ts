@@ -65,3 +65,10 @@ function createSafesheetService(basePath: string, source: string) {
 
 export const safesheetService = createSafesheetService('/safesheets', 'safesheet.page')
 export const safesheetPostgresService = createSafesheetService('/safesheet-postgres', 'safesheet-postgres.page')
+
+export function runSafesheetBackfill(apply: boolean) {
+  return safesheetsApi.backfill(apply, actionOptions(
+    'settings.maintenance', 'settings.safesheet-backfill', apply ? 'create' : 'read', 'safesheet',
+    apply ? 'Safe Sheet backfill requested' : 'Safe Sheet backfill preview requested',
+  ))
+}

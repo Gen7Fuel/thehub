@@ -4,6 +4,8 @@ const { DateTime } = require('luxon');
 const { getPg } = require('../config/pg');
 const { requirePermission, requireAnyPermission } = require('../utils/requirePermission');
 const { logChange } = require('../middleware/changeLogger');
+const Maintenance = require('../models/Maintenance');
+const { backfillSafeSheetLedger, SafeSheetBackfillError } = require('../manual/backfill-safesheet-ledger');
 const { findSafesheetLocation, getDailySafeBalances, nextPosting, reversePosting } = require('../services/safesheetLedger');
 
 const router = express.Router();
@@ -56,6 +58,33 @@ router.get('/site/:site/daily-balances', canReadDailyBalances, handle(async (req
 }));
 
 const canManageSites = requirePermission('settings');
+router.post('/backfill', canManageSites, requirePermission('settings.maintenance'), async (req, res) => {
+  const logs = [];
+  try {
+    const { apply } = req.body ?? {};
+    if (typeof apply !== 'boolean') return res.status(400).json({ error: 'Specify whether to apply the backfill.' });
+    if (!await Maintenance.exists({ status: 'ongoing' })) {
+      return res.status(409).json({ error: 'Start maintenance mode before running the Safe Sheet backfill.' });
+    }
+    const result = await backfillSafeSheetLedger({ apply, onSite: line => logs.push(line) });
+    if (apply) {
+      await logChange(req, {
+        action: 'create', resourceType: 'safesheet', resourceStore: 'postgresql',
+        success: true, statusCode: 200, source: 'settings.safesheet-backfill',
+        message: `Safe Sheet backfill inserted ${result.inserted} rows across ${result.sites} sites`,
+        after: result,
+      });
+    }
+    res.json({ ...result, logs });
+  } catch (error) {
+    console.error('Safe Sheet ledger backfill failed:', error);
+    const message = error instanceof SafeSheetBackfillError ? error.message
+      : error.code === '42P01' ? 'The Safe Sheet ledger table is unavailable. Check that the PostgreSQL migration was applied.'
+      : 'Safe Sheet backfill failed. Check the backend logs for details.';
+    res.status(error instanceof SafeSheetBackfillError ? 409 : 500).json({ error: message, details: { logs } });
+  }
+});
+
 router.get('/:site', canManageSites, handle(async (req, res, siteId) => {
   const opening = await getPg()(table).where({ site_id: siteId, entry_type: 'initial_balance' }).first('id');
   res.json({ exists: !!opening });
