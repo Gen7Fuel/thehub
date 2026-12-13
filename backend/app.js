@@ -32,7 +32,6 @@ const orderRecRoutes = require("./routes/orderRecRoutes");
 const vendorRoutes = require("./routes/vendorRoutes");
 const auditRoutes = require("./routes/audit/auditTemplateRoutes");
 const stationAuditRoutes = require("./routes/station-audits");
-const safesheetRoutes = require("./routes/safesheetRoutes");
 const safesheetPostgresRoutes = require("./routes/safesheetPostgresRoutes");
 const roleRoutes = require("./routes/roleRoutes");
 const sftpRoutes = require("./routes/sftpRoutes");
@@ -164,7 +163,12 @@ app.use("/api/status-sales", statusSalesRoutes);
 app.use('/api/sql', require('./routes/salesRoutes'));
 
 app.use('/api/support', supportRoutes);
-app.use('/api/safesheets', safesheetRoutes);
+app.use('/api/safesheets', (_req, res) => {
+  return res.status(410).json({
+    code: 'LEGACY_SAFESHEET_RETIRED',
+    message: 'The legacy Safe Sheet API has been retired. Contact the Hub administrator for the current API.',
+  });
+});
 app.use('/api/safesheet-postgres', safesheetPostgresRoutes);
 app.use('/api/sftp', sftpRoutes);
 

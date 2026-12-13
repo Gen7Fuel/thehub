@@ -1,8 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { SafesheetPage } from '@/components/custom/SafesheetPage'
-import { safesheetPostgresService } from '@/api/safesheets/safesheets.service'
+import { safesheetService } from '@/api/safesheets/safesheets.service'
 
-export const Route = createFileRoute('/_navbarLayout/safesheetPostgres')({
+export const Route = createFileRoute('/_navbarLayout/safesheet-old')({
   component: RouteComponent,
   validateSearch: (search) =>
   ({
@@ -18,5 +18,5 @@ export const Route = createFileRoute('/_navbarLayout/safesheetPostgres')({
 })
 
 export default function RouteComponent() {
-  return <SafesheetPage search={Route.useSearch()} routePath={Route.fullPath} service={safesheetPostgresService} postgres />
+  return <SafesheetPage search={Route.useSearch()} routePath={Route.fullPath} service={safesheetService} />
 }
