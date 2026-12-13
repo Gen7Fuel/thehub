@@ -2,8 +2,7 @@ import { createFileRoute, Link, Outlet } from '@tanstack/react-router'
 import { useState } from 'react'
 import { cashRecService } from '@/api/cash-rec/cash-rec.service'
 import { fuelStationTanksService } from '@/api/fuel-management/fuel-station-tanks.service'
-import { safesheetsApi } from '@/api/safesheets/safesheets.api'
-import { actionOptions } from '@/api/resources/action-options'
+import { runSafesheetBackfill } from '@/api/safesheets/safesheets.service'
 import { isApiError } from '@/api/core/errors'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -47,10 +46,7 @@ function RouteComponent() {
     setBackfillError('')
     setBackfillLogs([])
     try {
-      const result = await safesheetsApi.backfill(apply, actionOptions(
-        'settings.maintenance', 'settings.safesheet-backfill', apply ? 'create' : 'read', 'safesheet',
-        apply ? 'Safe Sheet backfill requested' : 'Safe Sheet backfill preview requested',
-      ))
+      const result = await runSafesheetBackfill(apply)
       setBackfillLogs(result.logs)
       setCanApplyBackfill(!apply && result.totalRows > 0)
       setBackfillMessage(apply
