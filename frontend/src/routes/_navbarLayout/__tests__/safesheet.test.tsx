@@ -143,8 +143,8 @@ const createFetchMock = (sheet: ReturnType<typeof makeMockSheet>) =>
 
 // ─── Import component after mocks are declared ────────────────────────────────
 // Dynamic import ensures the module is initialised with mocks already in place.
-const { default: SafesheetRoute } = await import('../safesheet')
-const { default: SafesheetPostgresRoute } = await import('../safesheetPostgres')
+const { default: SafesheetRoute } = await import('../safesheet-old')
+const { default: SafesheetPostgresRoute } = await import('../safesheet')
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 

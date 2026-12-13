@@ -36,7 +36,7 @@ type SafeSheet = {
 
 type SafesheetPageProps = {
   search: { site?: string; from?: string; to?: string }
-  routePath: '/safesheet' | '/safesheetPostgres'
+  routePath: '/safesheet' | '/safesheet-old'
   service: typeof safesheetService
   postgres?: boolean
 }

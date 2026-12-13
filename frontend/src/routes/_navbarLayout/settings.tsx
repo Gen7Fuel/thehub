@@ -2,10 +2,6 @@ import { createFileRoute, Link, Outlet } from '@tanstack/react-router'
 import { useState } from 'react'
 import { cashRecService } from '@/api/cash-rec/cash-rec.service'
 import { fuelStationTanksService } from '@/api/fuel-management/fuel-station-tanks.service'
-import { runSafesheetBackfill } from '@/api/safesheets/safesheets.service'
-import { isApiError } from '@/api/core/errors'
-import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAuth } from "@/context/AuthContext";
 import { MasterDetailShell } from "@/components/custom/masterDetailShell";
 
@@ -28,38 +24,9 @@ function RouteComponent() {
 
   const [arReportSending, setArReportSending] = useState(false);
   const [arReportMessage, setArReportMessage] = useState('');
-  const [backfillOpen, setBackfillOpen] = useState(false)
-  const [backfillRunning, setBackfillRunning] = useState<'preview' | 'apply' | null>(null)
-  const [canApplyBackfill, setCanApplyBackfill] = useState(false)
-  const [backfillMessage, setBackfillMessage] = useState('')
-  const [backfillError, setBackfillError] = useState('')
-  const [backfillLogs, setBackfillLogs] = useState<string[]>([])
   // Retrieve access permissions from Auth provider
   // const access = user?.access || "{}" //markpoint
   const access = user?.access || {}
-
-  const handleSafeSheetBackfill = async (apply: boolean) => {
-    setBackfillOpen(true)
-    setBackfillRunning(apply ? 'apply' : 'preview')
-    if (!apply) setCanApplyBackfill(false)
-    setBackfillMessage('')
-    setBackfillError('')
-    setBackfillLogs([])
-    try {
-      const result = await runSafesheetBackfill(apply)
-      setBackfillLogs(result.logs)
-      setCanApplyBackfill(!apply && result.totalRows > 0)
-      setBackfillMessage(apply
-        ? `Import complete. Inserted ${result.inserted} rows across ${result.sites} sites. Skipped ${result.totalRows - result.inserted} existing rows.`
-        : `Dry run found ${result.totalRows} ledger rows across ${result.sites} sites.`)
-    } catch (error) {
-      const details = isApiError(error) ? error.details as { logs?: string[] } | undefined : undefined
-      setBackfillLogs(details?.logs ?? [])
-      setBackfillError(error instanceof Error ? error.message : 'Safe Sheet backfill failed.')
-    } finally {
-      setBackfillRunning(null)
-    }
-  }
 
   // NEW SYNC HANDLER
   const handleManualSync = async () => {
@@ -128,18 +95,6 @@ function RouteComponent() {
               Cron Jobs
             </Link>
           )}
-          {access?.settings?.value && access.settings.maintenance && (
-            <div className="w-full">
-              <button
-                type="button"
-                className="w-full p-2 text-left hover:bg-gray-100 disabled:opacity-50"
-                disabled={!!backfillRunning}
-                onClick={() => void handleSafeSheetBackfill(false)}
-              >
-                Run Safe Sheet Backfill
-              </button>
-            </div>
-          )}
           <div className='mt-4 pt-4 border-t border-gray-300 border-dashed w-full flex flex-col items-start'>
             {/* NEW MANUAL SYNC BUTTON */}
             <button
@@ -170,28 +125,6 @@ function RouteComponent() {
       }
     >
       <Outlet />
-      <Dialog open={backfillOpen} onOpenChange={(open) => {
-        if (!backfillRunning) setBackfillOpen(open)
-      }}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Safe Sheet Backfill</DialogTitle>
-            <DialogDescription>Preview the Mongo Safe Sheet records before importing them into PostgreSQL.</DialogDescription>
-          </DialogHeader>
-          {backfillRunning && <p role="status">{backfillRunning === 'apply' ? 'Importing ledger rows…' : 'Running dry run…'}</p>}
-          {backfillMessage && <p role="status">{backfillMessage}</p>}
-          {backfillError && <p role="alert" className="text-red-700">{backfillError}</p>}
-          {backfillLogs.length > 0 && (
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border p-3 text-xs">{backfillLogs.join('\n')}</pre>
-          )}
-          <DialogFooter>
-            <Button variant="outline" disabled={!!backfillRunning} onClick={() => setBackfillOpen(false)}>Close</Button>
-            {canApplyBackfill && (
-              <Button disabled={!!backfillRunning} onClick={() => void handleSafeSheetBackfill(true)}>Apply Backfill</Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </MasterDetailShell>
   )
 }
