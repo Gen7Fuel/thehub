@@ -74,7 +74,7 @@ class RolloutTests(unittest.TestCase):
                 role = 'worker' if args[2] == 'backend-worker' else 'scheduler'
                 return json.dumps({'role': role, 'ready': True,
                                    'workers': ['queue'] * 16 + ['cronManualQueue'] if role == 'worker' else [],
-                                   'schedules': ['cron'] * 21 if role == 'scheduler' else [], 'leader': role == 'scheduler'})
+                                   'schedules': ['cron'] * 22 if role == 'scheduler' else [], 'leader': role == 'scheduler'})
             return ''
 
         args = ['rollout', '--execute']

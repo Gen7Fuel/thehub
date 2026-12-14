@@ -15,5 +15,12 @@ export const purchaseOrderSupportService = {
   listCustomers() { return arCustomersApi.list(read('ar-customer', 'AR customers loaded for Purchase Order entry')) },
   listQuickCustomers(stationName: string) { return arCustomersApi.listQuickSelect(stationName, read('ar-customer', `Quick customers loaded for Purchase Order entry at ${stationName}`)) },
   getFleetCard<T>(cardNumber: string, stationName: string) { return fleetApi.getByCardNumber<T>(cardNumber, stationName, read('fleet-card', `Fleet card details checked for Purchase Order entry at ${stationName}`)) },
-  verifyFleetCard<T>(cardNumber: string) { return fleetApi.verify<T>(cardNumber, read('fleet-card', 'Fleet card status verified for Purchase Order entry')) },
+  verifyFleetCard(cardNumber: string, stationName: string, checkId: string) {
+    return fleetApi.checkForPurchaseOrder(
+      cardNumber,
+      stationName,
+      checkId,
+      read('fleet-card', 'Fleet card status verified for Purchase Order entry'),
+    )
+  },
 }
