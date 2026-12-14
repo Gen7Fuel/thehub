@@ -35,6 +35,9 @@ export const orderRecService = {
     const message = metrics === 'background' ? `Scan to Order item figures requested at ${site}` : `Barcode looked up for store-created Order Rec at ${site}`
     return orderRecApi.lookupScanItem<T>(site, upc, { ...ctx('order-rec.scanner', 'read', message), signal }, metrics)
   },
+  listScanVendors<T>(site: string, signal?: AbortSignal) {
+    return orderRecApi.listScanVendors<T>(site, { ...ctx('order-rec.scanner', 'read', `Convenience vendors loaded for Scan to Order at ${site}`, 'orderRec.scanToOrder'), signal })
+  },
   createScan<T extends { site?: string }, R = unknown>(input: T) { return orderRecApi.createScan<T, R>(input, ctx('order-rec.scanner', 'create', `Store-created Order Rec submitted for ${input.site || 'unknown site'}`, 'orderRec.scanToOrder')) },
   coremarkPriceBook<T>(upcs: string[]) { return orderRecApi.coremarkPriceBook<T>(upcs, ctx('order-rec.detail', 'read', `CoreMark price book loaded for ${upcs.length} Order Rec items`)) },
   sendEmail<T, R = unknown>(input: T, purpose: string) { return orderRecApi.sendEmail<T, R>(input, ctx('order-rec.detail', 'create', purpose, 'orderRec.id')) },

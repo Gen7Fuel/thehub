@@ -21,7 +21,7 @@ const { logChange } = require('../middleware/changeLogger');
 
 const requestSource = (req, fallback) => req.headers['x-action-source'] || fallback;
 
-router.use('/scan', createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec, getScanItemMetrics }));
+router.use('/scan', createOrderRecScanRouter({ getPg, Location, Vendor, getPermissionMap, createOrderRec, getScanItemMetrics }));
 router.use(createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap }));
 
 // Get all
@@ -735,7 +735,7 @@ router.post('/', createOrderRec);
 
 async function createOrderRec(req, res) {
   try {
-    let { categories, site, vendor, email, includeStationSupplies } = req.body;
+    let { categories, site, vendor, email, includeStationSupplies, scanCategory } = req.body;
 
     console.log('includeStationSupplies:', includeStationSupplies);
     console.log('Looking for vendor:', { _id: vendor, location: site });
@@ -886,6 +886,8 @@ async function createOrderRec(req, res) {
       statusHistory: [{ status: "Created", timestamp: new Date() }],
       comments: [],
       source: req.orderRecSource === 'scanner' ? 'scanner' : 'upload',
+      // Only the validated scanner route may set this; the public create route cannot.
+      scanCategory: req.orderRecSource === 'scanner' ? scanCategory || '' : '',
       planogramCheckedAt: planogramGtins ? new Date() : null
     });
 
