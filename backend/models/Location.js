@@ -59,6 +59,8 @@ const locationSchema = new mongoose.Schema({
   // Key of this site's entity in Sage Intacct (company-config/entity). Already
   // set on existing documents and read by Desk via /api/locations.
   sageEntityKey: { type: String, required: false },
+  fuelInvoiceShipToName: { type: String, trim: true, maxlength: 150, select: false },
+  fuelInvoiceCustomerId: { type: String, trim: true, maxlength: 64, select: false },
 
   // --- Pushover Core Extensions ---
   pushOverUserKey: { type: String, default: null },

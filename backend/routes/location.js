@@ -6,6 +6,11 @@ const User = require('../models/User');
 const router = express.Router();
 const { auth } = require("../middleware/authMiddleware");
 const { logChange } = require('../middleware/changeLogger');
+const { requirePermission } = require('../utils/requirePermission');
+
+const requireSettings = requirePermission('settings');
+const fuelInvoiceFields = ['fuelInvoiceShipToName', 'fuelInvoiceCustomerId'];
+const selectFuelInvoiceFields = fuelInvoiceFields.map(field => `+${field}`).join(' ');
 
 // Create a new location
 // router.post("/", async (req, res) => {
@@ -81,12 +86,30 @@ router.get('/settings', auth, async (req, res) => {
 
 router.get('/settings/:id', auth, async (req, res) => {
   try {
-    const location = await Location.findById(req.params.id);
+    const location = await Location.findById(req.params.id).select(selectFuelInvoiceFields);
     if (!location) return res.status(404).json({ message: 'Location not found.' });
     res.status(200).json({ location });
   } catch (error) {
     console.error('Error fetching location for Settings:', error);
     res.status(500).json({ message: 'Failed to fetch location.' });
+  }
+});
+
+router.get('/fuel-invoice-customers', auth, async (req, res) => {
+  try {
+    const locations = await Location.find({
+      type: 'store',
+      fuelInvoiceShipToName: { $type: 'string', $ne: '' },
+      fuelInvoiceCustomerId: { $type: 'string', $ne: '' },
+    }).select({ fuelInvoiceShipToName: 1, fuelInvoiceCustomerId: 1, _id: 0 }).lean();
+    const mappings = locations.map(location => ({
+      shipToName: location.fuelInvoiceShipToName,
+      customerId: location.fuelInvoiceCustomerId,
+    }));
+    res.set('Cache-Control', 'private, no-store').json({ mappings });
+  } catch (error) {
+    console.error('Error fetching fuel invoice customer mappings:', error);
+    res.status(500).json({ message: 'Failed to fetch fuel invoice customer mappings.' });
   }
 });
 
@@ -167,23 +190,58 @@ router.post('/:id/assign-users', async (req, res) => {
 });
 
 // UPDATE LOCATION
-router.put("/:id", async (req, res) => {
+function authorizeFuelInvoiceUpdate(req, res, next) {
+  const keys = Object.keys(req.body ?? {});
+  const changesMapping = keys.some(key =>
+    fuelInvoiceFields.some(field => key === field || key.startsWith(`${field}.`))
+  );
+  if (!changesMapping) return next();
+  return requireSettings(req, res, next);
+}
+
+router.put("/:id", authorizeFuelInvoiceUpdate, async (req, res) => {
   const { id } = req.params;
   const updateData = req.body;
   if (Object.keys(updateData ?? {}).some(key => key === 'availableGradeIds' || key.startsWith('availableGradeIds.'))) {
     return res.status(400).json({ message: 'Manage pricing grade assignments through Fuel Pricing.' });
   }
+  if (Object.keys(updateData ?? {}).some(key =>
+    fuelInvoiceFields.some(field => key.startsWith(`${field}.`))
+  )) {
+    return res.status(400).json({ message: 'Update the fuel invoice mapping as two text fields.' });
+  }
+  const changesMapping = fuelInvoiceFields.some(field => Object.hasOwn(updateData ?? {}, field));
+  if (changesMapping) {
+    const { fuelInvoiceShipToName, fuelInvoiceCustomerId } = updateData;
+    if (typeof fuelInvoiceShipToName !== 'string' || typeof fuelInvoiceCustomerId !== 'string') {
+      return res.status(400).json({ message: 'Enter both the Ship To name and Sage AR Customer ID.' });
+    }
+    const shipToName = fuelInvoiceShipToName.trim().replace(/\s+/g, ' ');
+    const customerId = fuelInvoiceCustomerId.trim();
+    if (Boolean(shipToName) !== Boolean(customerId) || shipToName.length > 150 || customerId.length > 64) {
+      return res.status(400).json({ message: 'Enter a Ship To name (up to 150 characters) and Sage AR Customer ID (up to 64), or clear both.' });
+    }
+    updateData.fuelInvoiceShipToName = shipToName;
+    updateData.fuelInvoiceCustomerId = customerId;
+  }
 
   try {
-    const beforeLocation = await Location.findById(id);
+    const beforeQuery = Location.findById(id);
+    if (changesMapping) beforeQuery.select(selectFuelInvoiceFields);
+    const beforeLocation = await beforeQuery;
     if (!beforeLocation) {
       return res.status(404).json({ message: "Location not found." });
     }
-    const location = await Location.findByIdAndUpdate(
+    const updateQuery = Location.findByIdAndUpdate(
       id,
       { $set: updateData },
       { new: true, runValidators: true }
     );
+    if (changesMapping) updateQuery.select(selectFuelInvoiceFields);
+    const location = await updateQuery;
+    if (!location) {
+      return res.status(404).json({ message: "Location not found." });
+    }
     await logChange(req, {
       action: 'update',
       resourceType: 'location',
