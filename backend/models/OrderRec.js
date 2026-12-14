@@ -76,6 +76,10 @@ const OrderReconciliationSchema = new mongoose.Schema({
   integerId: { type: Number, unique: true },        // Unique integer ID (autoincremented)
   site: { type: String, required: true },           // Site/location identifier
   vendor: { type: String, default: '', required: function () { return this.source !== 'scanner'; } }, // Scanner orders await head-office assignment
+  // What the store said it was scanning for. Empty for uploads and for scanner orders
+  // saved before this field existed. Models are bind-mounted into auth-backend, so the
+  // list is inlined here; orderRecScanner.test.js checks it matches SCAN_CATEGORIES.
+  scanCategory: { type: String, enum: ['', 'Vapes', 'Cannabis', 'Convenience', 'GRE', 'FN', 'Quota'], default: '' },
   completed: { type: Boolean, default: false },     // Whether the order rec is completed
   extraItemsNote: { type: String, default: '' },    // Notes for extra items
   email: { type: String, default: 'mohammad@gen7fuel.com' }, // Creator's email

@@ -24,6 +24,7 @@ export const orderRecApi = {
       ...(metrics === 'background' ? { timeout: 30_000 } : {}),
     })).data
   },
+  async listScanVendors<T>(site: string, options: RequestOptions): Promise<T> { return (await apiClient.get('/order-rec/scan/vendors', { ...requestConfig(options), params: { site } })).data },
   async createScan<T, R>(input: T, options: RequestOptions): Promise<R> { return (await apiClient.post('/order-rec/scan', input, requestConfig(options))).data },
   async coremarkPriceBook<T>(upcs: string[], options: RequestOptions): Promise<T> { return (await apiClient.post('/order-rec/coremark-price-book', { upcs }, requestConfig(options))).data },
   async sendEmail<T, R = unknown>(input: T, options: RequestOptions): Promise<R> { return (await apiClient.post('/send-orderec-email', input, requestConfig(options))).data },

@@ -186,6 +186,29 @@ function buildScanCategories(rows, lines) {
   return [...categories.values()];
 }
 
+// What the store is scanning for. This is separate from the item-book category
+// buckets built by buildScanCategories. Keep in step with the OrderRec model enum.
+const SCAN_CATEGORIES = ['Vapes', 'Cannabis', 'Convenience', 'GRE', 'FN', 'Quota'];
+// Only this category is tied to a vendor chosen at the store.
+const VENDOR_SCAN_CATEGORY = 'Convenience';
+
+// An omitted category is a request from a browser loaded before this feature
+// shipped; it keeps the earlier behaviour (vendor assigned by head office).
+function validateScanSetup({ category, vendorId } = {}) {
+  const bad = message => Object.assign(new Error(message), { status: 400 });
+  if (category == null || category === '') {
+    if (vendorId) throw bad('Choose a category before choosing a vendor.');
+    return { category: '', vendorId: '' };
+  }
+  if (typeof category !== 'string' || !SCAN_CATEGORIES.includes(category)) throw bad('Choose a valid category.');
+  if (category === VENDOR_SCAN_CATEGORY) {
+    if (typeof vendorId !== 'string' || !/^[0-9a-f]{24}$/i.test(vendorId)) throw bad('Choose a vendor for Convenience orders.');
+    return { category, vendorId };
+  }
+  if (vendorId) throw bad(`A vendor can only be chosen for ${VENDOR_SCAN_CATEGORY} orders.`);
+  return { category, vendorId: '' };
+}
+
 function ensureVendorAssigned(orderRec, updates) {
   if (orderRec.source === 'scanner' && !orderRec.vendor &&
       (updates.orderPlaced || updates.delivered || ['Placed', 'Delivered', 'Invoice Received'].includes(updates.status))) {
@@ -193,4 +216,4 @@ function ensureVendorAssigned(orderRec, updates) {
   }
 }
 
-module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, computeSuggestedLimit, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned };
+module.exports = { barcodeKey, validateBarcode, requireOrderRecPermission, requireStoreAccess, scanItem, lookupScanItem, computeScanMetrics, computeSuggestedLimit, withScanMetrics, validateScanLines, buildScanCategories, ensureVendorAssigned, SCAN_CATEGORIES, VENDOR_SCAN_CATEGORY, validateScanSetup };
