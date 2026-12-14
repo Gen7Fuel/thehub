@@ -33,6 +33,7 @@ const vendorRoutes = require("./routes/vendorRoutes");
 const auditRoutes = require("./routes/audit/auditTemplateRoutes");
 const stationAuditRoutes = require("./routes/station-audits");
 const safesheetPostgresRoutes = require("./routes/safesheetPostgresRoutes");
+const cashAccountRoutes = require("./routes/cashAccountRoutes");
 const roleRoutes = require("./routes/roleRoutes");
 const sftpRoutes = require("./routes/sftpRoutes");
 const cashRecRoutes = require("./routes/cashRecRoutes");
@@ -170,6 +171,7 @@ app.use('/api/safesheets', (_req, res) => {
   });
 });
 app.use('/api/safesheet-postgres', safesheetPostgresRoutes);
+app.use('/api/cash-accounts', cashAccountRoutes);
 app.use('/api/sftp', sftpRoutes);
 
 app.use('/api/cash-rec', cashRecRoutes);

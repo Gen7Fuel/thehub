@@ -126,6 +126,7 @@ export default function Navbar() {
   const isDashboard = matchRoute({ to: '/dashboard', fuzzy: true })
   const isSupport = matchRoute({ to: '/support', fuzzy: true })
   const isSafesheet = matchRoute({ to: '/safesheet', fuzzy: true })
+  const isCashAccounts = matchRoute({ to: '/cash-accounts', fuzzy: true })
   const isSafesheetOld = matchRoute({ to: '/safesheet-old', fuzzy: true })
   const isCashRec = matchRoute({ to: '/cash-rec', fuzzy: true })
   const isFuelRec = matchRoute({ to: '/fuel-rec', fuzzy: true })
@@ -148,6 +149,7 @@ export default function Navbar() {
     if (isSupport) return 'Support'
     if (isSafesheetOld) return 'Safesheet Old'
     if (isSafesheet) return 'Safesheet'
+    if (isCashAccounts) return 'Cash Accounts'
     if (isCashRec) return 'Cash Rec'
     if (isFuelRec) return 'Fuel Rec'
     return ''

@@ -171,6 +171,9 @@ function App() {
                   <NavButton to="/safesheet" label="Safesheet" icon={ShieldCheck} theme="amber" search={{ site: user?.location }} />
                 </>
               )}
+              {access?.accounting?.cashAccount?.value && (
+                <NavButton to="/cash-accounts" label="Cash Accounts" icon={Receipt} theme="amber" search={{ site: user?.location }} />
+              )}
               {access?.accounting?.cashRec && (
                 <NavButton to="/cash-rec" label="Cash Rec" icon={Receipt} theme="amber" search={{ site: user?.location }} />
               )}
