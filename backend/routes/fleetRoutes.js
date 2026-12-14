@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const Fleet = require("../models/Fleet");
 const { requireFleetCardPermission } = require("../utils/requireFleetCardPermission");
+const { fleetCardCheckResult } = require("../services/fleetCardCheck");
 
 // GET / — list all fleet cards sorted by customerName ascending
 // Used by Desk's Fleet Cards page.
@@ -20,24 +21,7 @@ router.get("/verify/:cardNumber", async (req, res) => {
 
   try {
     const card = await Fleet.findOne({ fleetCardNumber: cardNumber });
-
-    if (!card) {
-      return res.json({ valid: false, reason: 'not_found' });
-    }
-
-    const cardPayload = {
-      fleetCardNumber: card.fleetCardNumber,
-      customerName: card.customerName,
-      driverName: card.driverName,
-      vehicleMakeModel: card.vehicleMakeModel,
-      numberPlate: card.numberPlate,
-    };
-
-    if (card.status === 'active') {
-      return res.json({ valid: true, status: 'active', reason: 'active', card: cardPayload });
-    }
-
-    return res.json({ valid: false, status: card.status, reason: card.status, card: cardPayload });
+    return res.json(fleetCardCheckResult(card));
   } catch (error) {
     res.status(500).json({ message: "Server error", error });
   }

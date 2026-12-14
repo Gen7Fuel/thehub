@@ -18,6 +18,7 @@ const userRoutes = require("./routes/userRoutes");
 const productRoutes = require("./routes/productRoutes");
 const locationRoutes = require("./routes/location");
 const purchaseOrderRoutes = require("./routes/purchaseOrder");
+const { createPoFleetCardCheckRouter } = require("./routes/poFleetCardCheck");
 const payablesRoutes = require("./routes/payablesRoute");
 const atmRoutes = require("./routes/atmRoutes");
 const cashSummaryRoutes = require("./routes/cashSummaryNewRoutes");
@@ -124,7 +125,7 @@ app.use("/api/users", userRoutes);
 app.use("/api/products", productRoutes);
 
 // Business Logic
-app.use("/api/purchase-orders", purchaseOrderRoutes);
+app.use("/api/purchase-orders", createPoFleetCardCheckRouter(), purchaseOrderRoutes);
 app.use("/api/payables", payablesRoutes);
 app.use("/api/atm", atmRoutes);
 app.use("/api/cash-summary", cashSummaryRoutes);

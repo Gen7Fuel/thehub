@@ -177,6 +177,7 @@ function RouteComponent() {
 
   const [poError, setPoError] = useState<string>('')
   const [cardStatus, setCardStatus] = useState<string | null>(null)
+  const cardCheckSequence = useRef(0)
   // Seeded from the offline cache so the autocomplete has data immediately on
   // render (it's likely already warm — see the eager prefetch in
   // AuthContext.tsx, fired as soon as login resolves) instead of waiting for
@@ -194,6 +195,7 @@ function RouteComponent() {
     stolen:    { label: 'Stolen',         className: 'text-red-600' },
     cancelled: { label: 'Cancelled',      className: 'text-gray-500' },
     not_found: { label: 'Card not found', className: 'text-red-600' },
+    verification_error: { label: 'Card check failed. Check the site and try again.', className: 'text-red-600' },
     offline:   { label: 'Offline — will verify when synced', className: 'text-amber-600' },
   }
 
@@ -420,20 +422,25 @@ function RouteComponent() {
         name="fleetCardNumber"
         value={fleetCardNumber}
         onChange={async (value) => {
+          const sequence = ++cardCheckSequence.current
           setFleetCardNumber(value)
           setSelectedQuickCustomerId(null)
-          if (value.length === 16) {
-            try {
-              const result = await purchaseOrderSupportService.verifyFleetCard<any>(value)
-              setCardStatus(result.reason || result.status || 'not_found')
-            } catch (e) {
-              // No response at all means we couldn't reach the server (offline) —
-              // don't permanently block the form; the backend upserts/validates
-              // the fleet card again when this PO is created/synced.
-              setCardStatus(isApiError(e) && e.status === undefined ? 'offline' : 'not_found')
+          setCardStatus(null)
+          if (!/^\d{16}$/.test(value)) return
+          const isCurrent = () => {
+            const form = useFormStore.getState()
+            return sequence === cardCheckSequence.current &&
+              form.fleetCardNumber === value && form.stationName === stationName
+          }
+          try {
+            const result = await purchaseOrderSupportService.verifyFleetCard(
+              value, stationName, crypto.randomUUID(),
+            )
+            if (isCurrent()) setCardStatus(result.reason || result.status || 'not_found')
+          } catch (e) {
+            if (isCurrent()) {
+              setCardStatus(isApiError(e) && e.status === undefined ? 'offline' : 'verification_error')
             }
-          } else {
-            setCardStatus(null)
           }
         }}
         onBlur={handleBlur}
