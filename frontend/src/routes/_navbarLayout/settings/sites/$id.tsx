@@ -114,6 +114,8 @@ interface LocationForm {
   province: string;
   gasBuddyStationId?: string;
   gvmLocationName?: string;
+  fuelInvoiceShipToName: string;
+  fuelInvoiceCustomerId: string;
   pushOverUserKey: string;
   devices: PushoverDevice[];
   registers: Register[];
@@ -168,6 +170,8 @@ function RouteComponent() {
     province: "",
     gasBuddyStationId: "",
     gvmLocationName: "",
+    fuelInvoiceShipToName: "",
+    fuelInvoiceCustomerId: "",
     pushOverUserKey: "",
     devices: [],
     registers: [],
@@ -238,6 +242,8 @@ function RouteComponent() {
         province: location.province || "Ontario",
         gasBuddyStationId: location.gasBuddyStationId || "",
         gvmLocationName: location.gvmLocationName || "",
+        fuelInvoiceShipToName: location.fuelInvoiceShipToName || "",
+        fuelInvoiceCustomerId: location.fuelInvoiceCustomerId || "",
         pushOverUserKey: location.pushOverUserKey || "",
         devices: location.devices || [],
         registers: location.registers || [],
@@ -252,12 +258,26 @@ function RouteComponent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const { fuelInvoiceShipToName, fuelInvoiceCustomerId, ...siteDetails } = formData;
+    const shipToName = fuelInvoiceShipToName.trim().replace(/\s+/g, " ");
+    const customerId = fuelInvoiceCustomerId.trim();
+    const mappingChanged =
+      shipToName !== (location?.fuelInvoiceShipToName || "") ||
+      customerId !== (location?.fuelInvoiceCustomerId || "");
+    if (mappingChanged && Boolean(shipToName) !== Boolean(customerId)) {
+      alert("Enter both the fuel invoice Ship To name and Sage AR Customer ID, or clear both.");
+      return;
+    }
+
     setLoading(true);
     try {
       await sitesApi.update(
         id,
         {
-          ...formData,
+          ...siteDetails,
+          ...(mappingChanged
+            ? { fuelInvoiceShipToName: shipToName, fuelInvoiceCustomerId: customerId }
+            : {}),
           managerCode: otp,
           sellsLottery: !!formData.sellsLottery,
           bankStmtAccess: formData.bankStmtAccess !== false,
@@ -270,6 +290,10 @@ function RouteComponent() {
       await fetchLocation(); // Pull clean database states
     } catch (error) {
       console.error(error);
+      if (mappingChanged && isApiError(error) && error.status === 400) {
+        alert(error.message);
+        return;
+      }
       alert("Failed to update location. Please try again.");
     } finally {
       setLoading(false);
@@ -819,6 +843,43 @@ function RouteComponent() {
                     </InputOTP>
                   </div>
                 </div>
+
+                <fieldset className="space-y-3">
+                  <legend className="text-sm font-semibold">Fuel Invoicing</legend>
+                  <p id="fuel-invoice-mapping-help" className="text-sm text-slate-600">
+                    Enter the Ship To name as printed on the invoice, before the
+                    street address, and its Sage Intacct AR Customer ID. Clear
+                    both fields to remove this mapping.
+                  </p>
+                  <div>
+                    <Label htmlFor="fuelInvoiceShipToName" className="block font-medium mb-1">
+                      Fuel invoice Ship To name
+                    </Label>
+                    <Input
+                      id="fuelInvoiceShipToName"
+                      aria-describedby="fuel-invoice-mapping-help"
+                      maxLength={150}
+                      value={formData.fuelInvoiceShipToName}
+                      onChange={(e) =>
+                        setFormData({ ...formData, fuelInvoiceShipToName: e.target.value })
+                      }
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="fuelInvoiceCustomerId" className="block font-medium mb-1">
+                      Sage AR Customer ID
+                    </Label>
+                    <Input
+                      id="fuelInvoiceCustomerId"
+                      aria-describedby="fuel-invoice-mapping-help"
+                      maxLength={64}
+                      value={formData.fuelInvoiceCustomerId}
+                      onChange={(e) =>
+                        setFormData({ ...formData, fuelInvoiceCustomerId: e.target.value })
+                      }
+                    />
+                  </div>
+                </fieldset>
 
                 <div className="flex-1" />
 
