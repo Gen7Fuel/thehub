@@ -1,5 +1,5 @@
 const { DASHBOARD_CACHE, GVM_CARD_SYNC, getManualAction } = require('./cronManualActions');
-const scheduleOnlyModules = new Set(['archiveOldNotification', 'cycleCountCron']);
+const scheduleOnlyModules = new Set(['archiveOldNotification', 'cycleCountCron', 'poFleetCardCheckNotificationCron']);
 
 const jobsByModule = {
   archiveOldNotification: ['notification-cleanup', 'Notification cleanup', 'Archive fully read notifications and delete expired notifications.'],
@@ -16,6 +16,7 @@ const jobsByModule = {
   itemBkSanitizationCron: ['item-book-sanitization', 'Item Book sanitization', 'Reconcile the Item Book and future cycle counts.'],
   logArchiveCron: ['hub-log-archive', 'Hub Logs archive', 'Archive eligible access and change logs to Azure.'],
   logoutUsersCron: ['login-status-reset', 'Global login-status reset', 'Reset stored login flags.'],
+  poFleetCardCheckNotificationCron: ['po-fleet-card-check-notifications', 'PO card check notifications', 'Queue pending purchase-order card check alert emails.'],
   mongoCsvExportCron: ['mongo-csv-export', 'Mongo CSV export', 'Export selected MongoDB collections to Azure.'],
   postgresParquetExportCron: ['postgres-parquet-export', 'Postgres Parquet export', 'Export selected PostgreSQL tables to Azure.'],
   stationAuditUnreadIssueReminderCron: ['station-audit-unread-reminders', 'Station audit unread-issue reminders', 'Queue reminders for assignees with unread issues.'],

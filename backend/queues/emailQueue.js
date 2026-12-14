@@ -1,6 +1,6 @@
 const { createWorker } = require('../runtime/workers');
 const fs = require("fs");
-const { Queue } = require("bullmq");
+const { Queue, UnrecoverableError } = require("bullmq");
 const connection = require("../utils/redisClient");
 
 // Resolve files where the producer runs; workers have a separate filesystem.
@@ -45,11 +45,22 @@ async function resolveAttachments(attachments = []) {
 // refuse a second delivery. The timestamp keeps keys unique if Redis is restored and its
 // job id counter restarts.
 function idempotencyKey(job) {
+  if (job.data.poFleetCardCheckEventId) return `poFleetCardCheck:${job.data.poFleetCardCheckEventId}`;
   return `emailQueue:${job.id}${job.timestamp ? `:${job.timestamp}` : ""}`;
 }
 
-async function processEmailJob(job) {
-  const { attachments, auditVisitorReportDispatchId, ...rest } = job.data;
+async function processEmailJob(job, { recordCardDelivery } = {}) {
+  const { attachments, auditVisitorReportDispatchId, poFleetCardCheckEventId, ...rest } = job.data;
+  if (poFleetCardCheckEventId && !recordCardDelivery) {
+    recordCardDelivery = require('../services/poFleetCardCheckNotifications').setPoFleetCardCheckDelivery;
+  }
+  async function recordFinalCardFailure(status) {
+    try {
+      await recordCardDelivery(poFleetCardCheckEventId, status);
+    } catch {
+      console.error('[PO card check] Could not record the notification failure state.');
+    }
+  }
   const resolved = await resolveAttachments(attachments);
   const key = idempotencyKey(job);
 
@@ -66,15 +77,42 @@ async function processEmailJob(job) {
     }),
     // Safe to abort: a repeat with the same key never sends a second copy.
     signal: AbortSignal.timeout(Number(process.env.EMAIL_SERVICE_TIMEOUT_MS) || 180000),
+  }).catch(async (error) => {
+    if (!poFleetCardCheckEventId) throw error;
+    await recordFinalCardFailure('unknown');
+    throw new UnrecoverableError('PO fleet card alert delivery could not be confirmed.');
   });
 
   if (!res.ok) {
     // 409/502 ambiguous_delivery means the message may already have been delivered. The job
     // fails (retries are off) and an operator reconciles it against the relay before replay.
     const body = await res.json().catch(() => ({}));
+    if (poFleetCardCheckEventId) {
+      // The relay explicitly distinguishes temporary errors before any delivery
+      // from ambiguous delivery. Only the former are retried automatically.
+      if (res.status === 503 && body?.retryable === true) {
+        if (Number(job.attemptsMade || 0) + 1 >= Number(job.opts?.attempts || 1)) {
+          await recordFinalCardFailure('failed');
+        }
+        throw new Error('PO fleet card alert relay is temporarily unavailable.');
+      }
+      const uncertain = body?.retryable !== false && (res.status === 409 || res.status >= 500);
+      await recordFinalCardFailure(uncertain ? 'unknown' : 'failed');
+      throw new UnrecoverableError(uncertain
+        ? 'PO fleet card alert delivery could not be confirmed.'
+        : 'PO fleet card alert was rejected by the relay.');
+    }
     throw new Error(`${body.error ?? `email-service responded ${res.status}`} (Idempotency-Key ${key})`);
   }
 
+  if (poFleetCardCheckEventId) {
+    try {
+      await recordCardDelivery(poFleetCardCheckEventId, 'sent');
+    } catch {
+      // Retrying the same event key lets the relay acknowledge the existing send.
+      throw new Error('Could not record confirmed PO fleet card alert delivery.');
+    }
+  }
   if (auditVisitorReportDispatchId) {
     const { StationAuditVisitorReportDispatch } = require("../models/station-audits");
     await StationAuditVisitorReportDispatch.updateOne(

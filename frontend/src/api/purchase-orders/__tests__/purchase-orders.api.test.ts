@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), del
 vi.mock('@/api/core/clients', () => ({ apiClient: mocks }))
 
 import { purchaseOrdersService } from '../purchase-orders.service'
+import { purchaseOrderSupportService } from '../purchase-orders-support.service'
 
 describe('Purchase Orders API contract', () => {
   beforeEach(() => {
@@ -24,6 +25,22 @@ describe('Purchase Orders API contract', () => {
         'X-Action-Message': 'Purchase orders viewed for Rankin from 2026-10-01 to 2026-10-30',
       }),
     }))
+  })
+
+  it('sends the card and station in the POST body without putting the card in the URL or log context', async () => {
+    const cardNumber = '0000000000000012'
+    const checkId = '00000000-0000-4000-8000-000000000001'
+    mocks.post.mockResolvedValueOnce({ data: { valid: false, status: 'inactive', reason: 'inactive' } })
+    await expect(purchaseOrderSupportService.verifyFleetCard(cardNumber, 'Example Site', checkId))
+      .resolves.toEqual({ valid: false, status: 'inactive', reason: 'inactive' })
+    expect(mocks.post).toHaveBeenCalledWith('/purchase-orders/fleet-card-check', {
+      cardNumber, stationName: 'Example Site', checkId,
+    }, expect.objectContaining({ headers: expect.objectContaining({
+      'X-Required-Permission': 'po',
+      'X-Action-Source': 'po.form',
+    }) }))
+    expect(JSON.stringify(mocks.post.mock.calls[0][2])).not.toContain(cardNumber)
+    expect(mocks.get).not.toHaveBeenCalled()
   })
 
   it('uses readable online/offline mutation headers and the delete permission', async () => {
