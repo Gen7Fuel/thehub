@@ -3,7 +3,8 @@ import express from 'express'
 import { createServer } from 'node:http'
 import knex from 'knex'
 import { createOrderRecScanRouter } from '../routes/orderRecScanRoutes.js'
-import { validateBarcode, validateScanLines, buildScanCategories, requireStoreAccess, lookupScanItem, ensureVendorAssigned, computeScanMetrics, computeSuggestedLimit, withScanMetrics } from '../services/orderRecScanner.js'
+import { validateBarcode, validateScanLines, buildScanCategories, requireStoreAccess, lookupScanItem, ensureVendorAssigned, computeScanMetrics, computeSuggestedLimit, withScanMetrics, validateScanSetup, SCAN_CATEGORIES } from '../services/orderRecScanner.js'
+import OrderRec from '../models/OrderRec.js'
 
 const permissionMap = new Map([['orderRec', 42], ['orderRec.scanToOrder', 43], ['orderRec.workflow', 44]])
 const user = () => ({ stationName: 'Rankin', email: 'store@example.com', role: { permissionsArray: [{ permId: 42, value: true }, { permId: 43, value: true }] } })
@@ -141,12 +142,19 @@ describe('suggested ordering limit', () => {
 })
 
 describe('scan endpoints (HTTP, isolated database dependencies)', () => {
-  let server, baseUrl, currentUser, rows, location, lookupFailed, db, createOrderRec, getScanItemMetrics
+  let server, baseUrl, currentUser, rows, location, lookupFailed, db, createOrderRec, getScanItemMetrics, vendors, vendorFilters
   beforeEach(async () => {
     currentUser = user()
     rows = [row]
     location = { _id: 'location-1', csoCode: '30900' }
     lookupFailed = false
+    vendorFilters = []
+    vendors = [
+      { _id: '507f1f77bcf86cd799439011', name: 'Core-Mark', location: 'Rankin', category: 'Convenience' },
+      { _id: '507f1f77bcf86cd799439012', name: 'Acme Snacks', location: 'Rankin', category: 'Convenience' },
+      { _id: '507f1f77bcf86cd799439013', name: 'Smoke Co', location: 'Rankin', category: 'Vape' },
+      { _id: '507f1f77bcf86cd799439014', name: 'Other Store Vendor', location: 'Other store', category: 'Convenience' },
+    ]
     // The view suggests 57.5 units in cases of 24, which is 2 whole cases
     getScanItemMetrics = vi.fn(async () => ({
       master: { cost: '2.00', negotiatedCost: null, unitsInCase: '24' },
@@ -174,6 +182,14 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     app.use('/api/order-rec/scan', createOrderRecScanRouter({
       getPg: () => db,
       Location: { findOne: () => ({ lean: async () => location }) },
+      Vendor: {
+        find: filter => {
+          vendorFilters.push(filter)
+          const found = vendors.filter(v => v.location === filter.location && v.category === filter.category)
+          return { select: () => ({ sort: () => ({ lean: async () => [...found].sort((a, b) => a.name.localeCompare(b.name)) }) }) }
+        },
+        findOne: filter => ({ select: () => ({ lean: async () => vendors.find(v => v._id === filter._id && v.location === filter.location && v.category === filter.category) || null }) }),
+      },
       getPermissionMap: () => permissionMap,
       createOrderRec,
       getScanItemMetrics,
@@ -320,10 +336,80 @@ describe('scan endpoints (HTTP, isolated database dependencies)', () => {
     expect(response.status).toBe(201)
     expect((await response.json()).vendor).toBe('')
   })
+  describe('category and vendor setup', () => {
+    const convenience = { ...{ site: 'Rankin', items: [{ id: 7, quantity: 2 }] }, category: 'Convenience', vendorId: '507f1f77bcf86cd799439011' }
+    it('lists only this store\'s Convenience vendors, by id and name', async () => {
+      const response = await fetch(`${baseUrl}/vendors?site=Rankin`)
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual([{ id: '507f1f77bcf86cd799439012', name: 'Acme Snacks' }, { id: '507f1f77bcf86cd799439011', name: 'Core-Mark' }])
+      expect(vendorFilters).toEqual([{ location: 'Rankin', category: 'Convenience' }])
+    })
+    it('requires scan permission and store access to list vendors', async () => {
+      expect((await fetch(`${baseUrl}/vendors?site=Other%20store`)).status).toBe(403)
+      expect((await fetch(`${baseUrl}/vendors`)).status).toBe(400)
+      currentUser = { ...user(), role: { permissionsArray: [{ permId: 42, value: true }] } }
+      expect((await fetch(`${baseUrl}/vendors?site=Rankin`)).status).toBe(403)
+      currentUser = null
+      expect((await fetch(`${baseUrl}/vendors?site=Rankin`)).status).toBe(401)
+      expect(vendorFilters).toEqual([])
+    })
+    it('saves a Convenience order with its vendor and category', async () => {
+      const response = await post(convenience)
+      expect(response.status).toBe(201)
+      expect(await response.json()).toMatchObject({ source: 'scanner', vendor: '507f1f77bcf86cd799439011', scanCategory: 'Convenience' })
+    })
+    it.each(['Vapes', 'Cannabis', 'GRE', 'FN', 'Quota'])('saves %s with the category and no vendor', async category => {
+      const response = await post({ ...payload(), category })
+      expect(response.status).toBe(201)
+      expect(await response.json()).toMatchObject({ vendor: '', scanCategory: category })
+    })
+    it.each([
+      ['Cigarettes', {}], ['convenience', {}], [['Vapes'], {}], [{ $ne: '' }, {}],
+      ['Convenience', {}],
+      ['Convenience', { vendorId: 'not-an-id' }],
+      ['Convenience', { vendorId: { $ne: null } }],
+      ['Vapes', { vendorId: '507f1f77bcf86cd799439011' }],
+      [undefined, { vendorId: '507f1f77bcf86cd799439011' }],
+    ])('rejects category %j with %j', async (category, extra) => {
+      const response = await post({ ...payload(), category, ...extra })
+      expect(response.status).toBe(400)
+      expect(createOrderRec).not.toHaveBeenCalled()
+    })
+    it('rejects a vendor from another store or a non-Convenience category', async () => {
+      for (const vendorId of ['507f1f77bcf86cd799439014', '507f1f77bcf86cd799439013', '507f1f77bcf86cd799439099']) {
+        const response = await post({ ...convenience, vendorId })
+        expect(response.status).toBe(400)
+        expect((await response.json()).message).toMatch(/not available for this store/)
+      }
+      expect(createOrderRec).not.toHaveBeenCalled()
+    })
+    it('still accepts a request from a browser that predates categories', async () => {
+      const response = await post(payload())
+      expect(response.status).toBe(201)
+      expect(await response.json()).toMatchObject({ vendor: '', scanCategory: '' })
+    })
+  })
   it('rejects removed items', async () => {
     rows = []
     expect((await post(payload())).status).toBe(409)
     expect(createOrderRec).not.toHaveBeenCalled()
+  })
+})
+
+describe('scan setup validation', () => {
+  it('keeps the category list identical to the OrderRec model enum', () => {
+    expect(OrderRec.schema.path('scanCategory').enumValues.filter(Boolean).sort()).toEqual([...SCAN_CATEGORIES].sort())
+    expect(SCAN_CATEGORIES).not.toContain('Cigarettes')
+  })
+  it('only the model allows its own categories', () => {
+    expect(new OrderRec({ site: 'Rankin', source: 'scanner', scanCategory: 'Cigarettes' }).validateSync()?.errors.scanCategory).toBeTruthy()
+    expect(new OrderRec({ site: 'Rankin', source: 'scanner', scanCategory: 'Quota' }).validateSync()).toBeUndefined()
+    expect(new OrderRec({ site: 'Rankin', source: 'upload', vendor: 'v' }).scanCategory).toBe('')
+  })
+  it('returns the cleaned setup', () => {
+    expect(validateScanSetup({})).toEqual({ category: '', vendorId: '' })
+    expect(validateScanSetup({ category: 'FN' })).toEqual({ category: 'FN', vendorId: '' })
+    expect(validateScanSetup({ category: 'Convenience', vendorId: '507f1f77bcf86cd799439011' })).toEqual({ category: 'Convenience', vendorId: '507f1f77bcf86cd799439011' })
   })
 })
 

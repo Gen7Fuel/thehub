@@ -9,6 +9,11 @@ export const orderRecApi = {
   async workflow<T>(week: string, options: RequestOptions): Promise<T> { return (await apiClient.get('/order-rec/workflow', { ...requestConfig(options), params: { week } })).data },
   async range<T>(query: Record<string, unknown>, options: RequestOptions): Promise<T> { return (await apiClient.get('/order-rec/range', { ...requestConfig(options), params: query })).data },
   async get<T>(id: string, options: RequestOptions): Promise<T> { return (await apiClient.get(`/order-rec/${encodeURIComponent(id)}`, requestConfig(options))).data },
+  async exportVins<T>(id: string, options: RequestOptions): Promise<T> {
+    return (await apiClient.get(`/order-rec/${encodeURIComponent(id)}/export-vins`, {
+      ...requestConfig(options), timeout: 8_000,
+    })).data
+  },
   async create<T, R>(input: T, options: RequestOptions): Promise<R> { return (await apiClient.post('/order-rec', input, requestConfig(options))).data },
   async update<T, R>(id: string, input: T, options: RequestOptions): Promise<R> { return (await apiClient.put(`/order-rec/${encodeURIComponent(id)}`, input, requestConfig(options))).data },
   async updateItem<T, R>(id: string, catIdx: number, itemIdx: number, input: T, options: RequestOptions): Promise<R> { return (await apiClient.put(`/order-rec/${encodeURIComponent(id)}/item/${catIdx}/${itemIdx}`, input, requestConfig(options))).data },
@@ -24,6 +29,7 @@ export const orderRecApi = {
       ...(metrics === 'background' ? { timeout: 30_000 } : {}),
     })).data
   },
+  async listScanVendors<T>(site: string, options: RequestOptions): Promise<T> { return (await apiClient.get('/order-rec/scan/vendors', { ...requestConfig(options), params: { site } })).data },
   async createScan<T, R>(input: T, options: RequestOptions): Promise<R> { return (await apiClient.post('/order-rec/scan', input, requestConfig(options))).data },
   async coremarkPriceBook<T>(upcs: string[], options: RequestOptions): Promise<T> { return (await apiClient.post('/order-rec/coremark-price-book', { upcs }, requestConfig(options))).data },
   async sendEmail<T, R = unknown>(input: T, options: RequestOptions): Promise<R> { return (await apiClient.post('/send-orderec-email', input, requestConfig(options))).data },

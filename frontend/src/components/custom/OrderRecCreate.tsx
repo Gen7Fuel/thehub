@@ -32,7 +32,22 @@ interface ScannedItem {
   quantity: number
 }
 
-interface Draft { items: ScannedItem[] }
+// What the store is scanning for. Keep in step with SCAN_CATEGORIES in backend/services/orderRecScanner.js.
+const SCAN_CATEGORIES = ['Vapes', 'Cannabis', 'Convenience', 'GRE', 'FN', 'Quota'] as const
+type ScanCategory = (typeof SCAN_CATEGORIES)[number]
+// Only this category is tied to a vendor chosen at the store.
+const VENDOR_CATEGORY: ScanCategory = 'Convenience'
+interface ScanVendor { id: string; name: string }
+interface Draft { items: ScannedItem[]; category: ScanCategory | null; vendor: ScanVendor | null }
+type VendorList = { status: 'idle' | 'loading' | 'ready' | 'error'; vendors: ScanVendor[] }
+
+// A draft saved before categories existed has neither field, so both come back empty.
+function savedSetup(saved: { category?: unknown; vendor?: { id?: unknown; name?: unknown } | null }): Pick<Draft, 'category' | 'vendor'> {
+  const category = (SCAN_CATEGORIES as readonly unknown[]).includes(saved.category) ? saved.category as ScanCategory : null
+  const vendor = saved.vendor
+  const validVendor = category === VENDOR_CATEGORY && typeof vendor?.id === 'string' && /^[0-9a-f]{24}$/i.test(vendor.id) && typeof vendor.name === 'string'
+  return { category, vendor: validVendor ? { id: vendor?.id as string, name: vendor?.name as string } : null }
+}
 type ScanLookup = Omit<ScannedItem, 'quantity'> & { metricsPending?: boolean }
 
 const MAX_CASES = 99999
@@ -117,9 +132,9 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) || 'null')
       if (saved && Array.isArray(saved.items) && saved.items.length <= 500 &&
           saved.items.every((item: ScannedItem) => item && Number.isSafeInteger(item.id) && typeof item.itemName === 'string' &&
-            Number.isSafeInteger(item.quantity) && item.quantity >= 0 && item.quantity <= 99999)) return { items: saved.items }
+            Number.isSafeInteger(item.quantity) && item.quantity >= 0 && item.quantity <= 99999)) return { items: saved.items, ...savedSetup(saved) }
     } catch { /* A damaged or unavailable cache must not prevent scanning. */ }
-    return { items: [] }
+    return { items: [], category: null, vendor: null }
   })
   const [upc, setUpc] = useState('')
   const [focused, setFocused] = useState(false)
@@ -137,8 +152,14 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
   const mounted = useRef(true)
   const latestDraft = useRef(draft)
   latestDraft.current = draft
-  const { items } = draft
+  const { items, category, vendor } = draft
   const total = items.reduce((sum, item) => sum + item.quantity, 0)
+  const [vendorList, setVendorList] = useState<VendorList>({ status: 'idle', vendors: [] })
+  const [vendorAttempt, setVendorAttempt] = useState(0)
+  // Scanning starts once the store has said what it is scanning for (and, for Convenience, which vendor).
+  const ready = category !== null && (category !== VENDOR_CATEGORY || vendor !== null)
+  // Changing the setup mid-order would mix items from different categories or vendors.
+  const setupLocked = ready && (items.length > 0 || pending > 0 || saving)
 
   useEffect(() => {
     mounted.current = true
@@ -154,7 +175,43 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
     try { sessionStorage.setItem(storageKey, JSON.stringify(draft)) } catch { /* Scanning still works without storage. */ }
   }, [draft, storageKey])
 
-  useHandheldScanner({ enabled: !!site && !saving, upcInput: input, onScan: code => scan(code) })
+  useEffect(() => {
+    if (category !== VENDOR_CATEGORY) {
+      setVendorList({ status: 'idle', vendors: [] })
+      return
+    }
+    const request = new AbortController()
+    setVendorList({ status: 'loading', vendors: [] })
+    orderRecService.listScanVendors<ScanVendor[]>(site, request.signal).then(vendors => {
+      if (request.signal.aborted) return
+      setVendorList({ status: 'ready', vendors })
+      // A draft can outlive its vendor; make the store choose again rather than save a rejected one.
+      const saved = latestDraft.current.vendor
+      if (saved && !vendors.some(row => row.id === saved.id)) {
+        setNotice('The vendor saved with this order is no longer available for this store. Choose a vendor to continue.')
+        setDraft(current => ({ ...current, vendor: null }))
+      }
+    }).catch(() => {
+      if (!request.signal.aborted) setVendorList({ status: 'error', vendors: [] })
+    })
+    return () => request.abort()
+  }, [category, site, vendorAttempt])
+
+  useHandheldScanner({ enabled: !!site && !saving && ready, upcInput: input, onScan: code => scan(code) })
+
+  function chooseCategory(next: ScanCategory) {
+    if (setupLocked || next === category) return
+    setError('')
+    setNotice('')
+    setDraft(current => ({ ...current, category: next, vendor: null }))
+  }
+
+  function chooseVendor(id: string) {
+    if (setupLocked) return
+    const chosen = vendorList.vendors.find(row => row.id === id)
+    setNotice('')
+    setDraft(current => ({ ...current, vendor: chosen ?? null }))
+  }
 
   function finishMetrics(id: number) {
     metricsRequests.current.delete(id)
@@ -195,7 +252,7 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
 
   function scan(barcode = upc) {
     const code = barcode.trim()
-    if (!code || !site || submitting.current) return
+    if (!code || !site || !ready || submitting.current) return
     setUpc(code)
     setError('')
     setNotice('')
@@ -250,6 +307,10 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
 
   async function save() {
     if (submitting.current || pending) return
+    if (!ready) {
+      setError(category === null ? 'Choose a category before saving.' : 'Choose a vendor before saving.')
+      return
+    }
     if (!site || !items.length || items.some(item => item.quantity < 1)) {
       setError('Choose a store, and give every item a quantity of at least 1. Remove any unwanted rows.')
       return
@@ -259,10 +320,10 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
     setError('')
     try {
       const order = await orderRecService.createScan<
-        { site: string; items: Array<{ id: number; quantity: number }> },
+        { site: string; category: ScanCategory; vendorId?: string; items: Array<{ id: number; quantity: number }> },
         { _id: string }
-      >({ site, items: items.map(({ id, quantity }) => ({ id, quantity })) })
-      setDraft({ items: [] })
+      >({ site, category: category!, ...(vendor ? { vendorId: vendor.id } : {}), items: items.map(({ id, quantity }) => ({ id, quantity })) })
+      setDraft({ items: [], category: null, vendor: null })
       try { sessionStorage.removeItem(storageKey) } catch { /* Navigation can continue. */ }
       await navigate({ to: '/order-rec/$id', params: { id: order._id } })
     } catch (err) {
@@ -280,17 +341,65 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
         <p className="mt-1 text-sm text-muted-foreground">Build an order rec as you walk the store.</p>
       </header>
 
-      <div className="grid grid-cols-1 gap-3 rounded-xl border p-3 min-[400px]:grid-cols-2">
-        <fieldset disabled={items.length > 0 || pending > 0 || saving} className="min-w-0 space-y-1 disabled:opacity-60">
-          <legend className="mb-1 text-sm font-medium">Store</legend>
-          <SitePicker value={site} onValueChange={setSite} className="h-11 w-full" />
-        </fieldset>
-        <div className="min-w-0 space-y-1">
-          <p className="text-sm font-medium">Vendor</p>
-          <p className="text-sm font-semibold text-amber-700">Pending</p>
-          <p className="text-xs text-muted-foreground">Head office will select the vendor after you submit.</p>
+      <div className="space-y-3 rounded-xl border p-3">
+        <div className="grid grid-cols-1 gap-3 min-[400px]:grid-cols-2">
+          <fieldset disabled={items.length > 0 || pending > 0 || saving} className="min-w-0 space-y-1 disabled:opacity-60">
+            <legend className="mb-1 text-sm font-medium">Store</legend>
+            <SitePicker value={site} onValueChange={setSite} className="h-11 w-full" />
+          </fieldset>
+          <div className="min-w-0 space-y-1">
+            {category === VENDOR_CATEGORY ? (
+              <>
+                <label htmlFor="scan-vendor" className="text-sm font-medium">Vendor</label>
+                <select id="scan-vendor" value={vendor?.id ?? ''} disabled={setupLocked || vendorList.status === 'loading'}
+                  onChange={event => chooseVendor(event.target.value)}
+                  className="h-11 w-full rounded-lg border bg-background px-3 text-base disabled:opacity-60">
+                  <option value="">{vendorList.status === 'loading' ? 'Loading vendors…' : 'Choose a vendor'}</option>
+                  {(vendorList.status === 'ready' ? vendorList.vendors : vendor ? [vendor] : []).map(row => (
+                    <option key={row.id} value={row.id}>{row.name}</option>
+                  ))}
+                </select>
+                {vendorList.status === 'error' && (
+                  <p className="text-xs text-destructive" role="alert">
+                    Vendors could not be loaded.{' '}
+                    <button type="button" className="font-medium underline" onClick={() => setVendorAttempt(count => count + 1)}>Try again</button>
+                  </p>
+                )}
+                {vendorList.status === 'ready' && vendorList.vendors.length === 0 && (
+                  <p className="text-xs text-amber-700" role="status">No Convenience vendors are set up for this store. Ask head office to add one.</p>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="text-sm font-medium">Vendor</p>
+                {category === null ? (
+                  <p className="text-xs text-muted-foreground">Choose a category first.</p>
+                ) : (
+                  <>
+                    <p className="text-sm font-semibold text-amber-700">Pending</p>
+                    <p className="text-xs text-muted-foreground">Head office will select the vendor after you submit.</p>
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </div>
-        {items.length > 0 && <p className="text-xs text-muted-foreground min-[400px]:col-span-2">Store is locked while this order has items.</p>}
+        <fieldset disabled={setupLocked} className="min-w-0 disabled:opacity-60">
+          <legend className="mb-1 text-sm font-medium">Category</legend>
+          <div className="grid grid-cols-2 gap-2 min-[400px]:grid-cols-3">
+            {SCAN_CATEGORIES.map(name => (
+              <label key={name} className={`flex h-11 cursor-pointer items-center justify-center rounded-lg border px-3 text-sm font-medium focus-within:ring-2 focus-within:ring-primary/30 ${category === name ? 'border-primary bg-primary/10 text-primary' : 'bg-background'}`}>
+                <input type="radio" name="scan-category" value={name} checked={category === name} onChange={() => chooseCategory(name)} className="sr-only" />
+                {name}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        {items.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {ready ? 'Store, category and vendor are locked while this order has items.' : 'Store is locked while this order has items.'}
+          </p>
+        )}
       </div>
 
       <section className="sticky top-16 z-[5] rounded-xl border bg-background p-3 shadow-sm" aria-label="Barcode scanner">
@@ -303,13 +412,14 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
                 if ((event.key === 'Tab' || event.key === 'Enter') && upc.trim()) { event.preventDefault(); scan() }
               }}
               inputMode="none" autoComplete="off" autoCorrect="off" spellCheck={false}
-              disabled={!site || saving} placeholder="Scan or enter UPC" aria-describedby="order-scan-status"
+              disabled={!site || !ready || saving} placeholder="Scan or enter UPC" aria-describedby="order-scan-status"
               className="h-12 w-full min-w-0 rounded-lg border bg-background px-3 text-base outline-none focus:border-primary focus:ring-2 focus:ring-primary/30" />
-            <Button type="submit" className="h-12" disabled={!site || !upc.trim() || saving}>Add</Button>
+            <Button type="submit" className="h-12" disabled={!site || !ready || !upc.trim() || saving}>Add</Button>
           </div>
         </form>
         <p id="order-scan-status" role="status" className={`mt-2 text-sm ${focused ? 'font-medium text-primary' : 'text-muted-foreground'}`}>
-          {focused ? 'Scan a barcode using the handheld scanner.' : 'Handheld scanner ready. You can keep editing quantities.'}
+          {!ready ? (category === null ? 'Choose a category to start scanning.' : 'Choose a vendor to start scanning.')
+            : focused ? 'Scan a barcode using the handheld scanner.' : 'Handheld scanner ready. You can keep editing quantities.'}
         </p>
         {pending > 0 && <p className="mt-1 text-xs text-muted-foreground" role="status">Looking up {pending} scan{pending === 1 ? '' : 's'}…</p>}
         {notice && <p className="mt-1 text-xs text-muted-foreground" role="status">{notice}</p>}
@@ -318,14 +428,14 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
 
       <div className="flex items-center justify-between gap-2 text-sm">
         <p><strong>{items.length}</strong> items · <strong>{total}</strong> cases to order</p>
-        <Button variant="ghost" className="h-11" disabled={saving || !site} onClick={() => input.current?.focus()}>Scan next</Button>
+        <Button variant="ghost" className="h-11" disabled={saving || !site || !ready} onClick={() => input.current?.focus()}>Scan next</Button>
       </div>
 
       {items.length === 0 ? (
         <div className="rounded-xl border border-dashed px-4 py-10 text-center">
           <Package className="mx-auto mb-3 h-9 w-9 text-muted-foreground" />
           <h2 className="font-semibold">Your order starts here</h2>
-          <p className="mt-2 text-sm text-muted-foreground">Choose a store and scan your first item.</p>
+          <p className="mt-2 text-sm text-muted-foreground">{ready ? 'Choose a store and scan your first item.' : 'Choose a category to start scanning.'}</p>
         </div>
       ) : (
         <ul className="space-y-3" aria-label="Items to order">
@@ -376,7 +486,7 @@ function OrderRecScanEditor({ site, setSite, navigate }: {
       )}
 
       <div className="space-y-2 rounded-xl border bg-background p-3">
-        <Button className="h-12 w-full text-base" disabled={saving || pending > 0 || !items.length || items.some(item => item.quantity < 1)} onClick={save}>
+        <Button className="h-12 w-full text-base" disabled={saving || pending > 0 || !ready || !items.length || items.some(item => item.quantity < 1)} onClick={save}>
           <Check />{saving ? 'Creating order rec…' : 'Create order rec'}
         </Button>
         <p className="text-center text-xs text-muted-foreground">Save to the existing order rec review workflow. This does not place an order.</p>

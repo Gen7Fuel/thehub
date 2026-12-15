@@ -23,6 +23,15 @@ vi.mock('@/api/order-rec/order-rec.service', () => ({
       if (!response.ok) throw new Error(data.message)
       return data
     },
+    listScanVendors: async (site: string, signal?: AbortSignal) => {
+      const response = await fetch(`/api/order-rec/scan/vendors?${new URLSearchParams({ site })}`, {
+        headers: { 'X-Required-Permission': 'orderRec.scanToOrder' },
+        signal,
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message)
+      return data
+    },
     createScan: async (input: unknown) => {
       const response = await fetch('/api/order-rec/scan', {
         method: 'POST', body: JSON.stringify(input),
@@ -49,6 +58,14 @@ const scan = (code = '012345678905', key = 'Enter') => {
 const scannerKeys = (target: HTMLElement, code = '012345678905', terminator?: string) => {
   for (const key of code) fireEvent.keyDown(target, { key })
   if (terminator) fireEvent.keyDown(target, { key: terminator })
+}
+const vendors = [{ id: '507f1f77bcf86cd799439011', name: 'Core-Mark' }, { id: '507f1f77bcf86cd799439012', name: 'Acme Snacks' }]
+const chooseCategory = (name: string) => fireEvent.click(screen.getByRole('radio', { name }))
+// Most tests are about scanning, which only starts once a category has been chosen.
+const renderReady = (category = 'FN') => {
+  const view = render(<OrderRecCreate />)
+  chooseCategory(category)
+  return view
 }
 const loaded = () => waitFor(() => expect(screen.getByText('Coffee')).toBeInTheDocument(), { timeout: 5000 })
 
@@ -80,7 +97,7 @@ describe('Scan to Order', () => {
   })
 
   it('shows the scanner prompt only while the UPC textbox is focused', () => {
-    render(<OrderRecCreate />)
+    renderReady()
     expect(screen.queryByText('Scan a barcode using the handheld scanner.')).not.toBeInTheDocument()
     const input = screen.getByLabelText('UPC barcode')
     fireEvent.focus(input)
@@ -92,7 +109,7 @@ describe('Scan to Order', () => {
   })
 
   it('adds inventory data, increments repeat scans, edits quantities, and removes rows', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await loaded()
     expect(screen.getByText('12.5')).toBeInTheDocument()
@@ -116,7 +133,7 @@ describe('Scan to Order', () => {
 
     it('shows days on hand, case quantity and cost of item', async () => {
       withFigures({ metricsAvailable: true, caseQuantity: 24, unitCost: 1.8333, caseCost: 44, daysOnHand: 37.6, avgDailySales: 3.17, noRecentSales: false })
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(figures().getByText('Days on hand')).toBeInTheDocument()
@@ -136,7 +153,7 @@ describe('Scan to Order', () => {
       const base = { ...item, packsPerCarton: null, cartonsPerCase: null }
       vi.stubGlobal('fetch', vi.fn((url: string) => url.includes('metrics=background')
         ? details : Promise.resolve(response({ ...base, metricsPending: true }))))
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(figures().getAllByText('Loading…')).toHaveLength(3)
@@ -163,7 +180,7 @@ describe('Scan to Order', () => {
       const details = new Promise<Response>((_, reject) => { rejectDetails = reject })
       vi.stubGlobal('fetch', vi.fn((url: string) => url.includes('metrics=background')
         ? details : Promise.resolve(response({ ...item, metricsPending: true }))))
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(figures().getAllByText('Loading…')).toHaveLength(2)
@@ -181,7 +198,7 @@ describe('Scan to Order', () => {
       const fetcher = vi.fn((url: string, _init?: RequestInit) => url.includes('metrics=background')
         ? details : Promise.resolve(response({ ...item, metricsPending: true })))
       vi.stubGlobal('fetch', fetcher)
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
@@ -193,7 +210,7 @@ describe('Scan to Order', () => {
     })
     it('says so when nothing sold recently, instead of showing a number', async () => {
       withFigures({ metricsAvailable: true, caseQuantity: 24, unitCost: 2, caseCost: 48, daysOnHand: null, avgDailySales: 0, noRecentSales: true })
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(figures().getByText('No recent sales')).toBeInTheDocument()
@@ -201,7 +218,7 @@ describe('Scan to Order', () => {
     })
     it('shows unavailable figures, keeps the item usable, and falls back to the item book packing', async () => {
       withFigures({ metricsAvailable: false, caseQuantity: null, unitCost: null, caseCost: null, daysOnHand: null, avgDailySales: null, noRecentSales: false })
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(figures().getAllByText('Unavailable')).toHaveLength(2)
@@ -211,7 +228,7 @@ describe('Scan to Order', () => {
     })
     it('still opens a draft saved before these figures existed', async () => {
       sessionStorage.setItem('order-rec-scan:store-user:Rankin', JSON.stringify({ items: [{ ...item, quantity: 2 }] }))
-      render(<OrderRecCreate />)
+      renderReady()
       await loaded()
       expect(figures().getByText('Days on hand')).toBeInTheDocument()
       expect(figures().getByText('24 units')).toBeInTheDocument()
@@ -226,7 +243,7 @@ describe('Scan to Order', () => {
 
     it('shows the suggestion and updates the warning on buttons, typed input, and keyboard edits', async () => {
       limited(2)
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(screen.getByText('Suggested limit: 2 cases.')).toBeInTheDocument()
@@ -255,7 +272,7 @@ describe('Scan to Order', () => {
         : Promise.resolve(response({ ...item, metricsPending: true, suggestedLimit: null })))
       fetcher.mockResolvedValueOnce(response(initial))
       vi.stubGlobal('fetch', fetcher)
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       scan()
@@ -269,7 +286,7 @@ describe('Scan to Order', () => {
     })
     it('treats zero as a valid suggestion and allows a whole case to be ordered', async () => {
       limited(0)
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       expect(box()).toHaveValue('1')
@@ -282,7 +299,7 @@ describe('Scan to Order', () => {
       sessionStorage.setItem('order-rec-scan:store-user:Rankin', JSON.stringify({ items: [
         { ...item, quantity: 2, orderLimit: { maxCases: 2 } },
       ] }))
-      render(<OrderRecCreate />)
+      renderReady()
       await loaded()
       fireEvent.click(screen.getByLabelText('Increase Coffee'))
       expect(box()).toHaveValue('3')
@@ -290,7 +307,7 @@ describe('Scan to Order', () => {
     })
     it('submits an above-suggestion quantity for a store user', async () => {
       limited(2)
-      render(<OrderRecCreate />)
+      renderReady()
       scan()
       await loaded()
       fireEvent.change(box(), { target: { value: '5' } })
@@ -299,12 +316,12 @@ describe('Scan to Order', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Create order rec' }))
       await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/order-rec/$id', params: { id: 'new-order' } }))
       const [, init] = vi.mocked(fetch).mock.calls[1]
-      expect(JSON.parse(init!.body as string)).toEqual({ site: 'Rankin', items: [{ id: 7, quantity: 5 }] })
+      expect(JSON.parse(init!.body as string)).toEqual({ site: 'Rankin', category: 'FN', items: [{ id: 7, quantity: 5 }] })
     })
   })
 
   it('puts the latest scan first and highlights it, including repeat scans', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await loaded()
     vi.mocked(fetch).mockResolvedValueOnce(response({ ...item, id: 8, itemName: 'Tea', upc: '012345678906' }))
@@ -327,7 +344,7 @@ describe('Scan to Order', () => {
   })
 
   it('accepts a scanner Tab terminator and keeps focus in the textbox', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     const input = screen.getByLabelText('UPC barcode')
     input.focus()
     scan('012345678905', 'Tab')
@@ -339,7 +356,7 @@ describe('Scan to Order', () => {
   it('queues quick scans while a lookup is still in progress', async () => {
     let resolve!: (value: Response) => void
     vi.mocked(fetch).mockImplementationOnce(() => new Promise(done => { resolve = done }))
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     scan()
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
@@ -350,14 +367,14 @@ describe('Scan to Order', () => {
 
   it('shows unknown barcode errors without adding a row', async () => {
     vi.mocked(fetch).mockResolvedValue(response({ message: 'No item found for this barcode at this store.' }, 404))
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/No item found/))
     expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument()
   })
 
   it('blocks invalid input and zero quantities from being submitted', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan('ABC123')
     expect(fetch).not.toHaveBeenCalled()
     expect(screen.getByRole('alert')).toHaveTextContent(/6 to 14 digits/)
@@ -370,7 +387,7 @@ describe('Scan to Order', () => {
   })
 
   it('saves only item IDs and quantities, then opens the created order', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await loaded()
     expect(screen.queryByLabelText('Vendor')).not.toBeInTheDocument()
@@ -381,11 +398,11 @@ describe('Scan to Order', () => {
     const [url, init] = vi.mocked(fetch).mock.calls[1]
     expect(url).toBe('/api/order-rec/scan')
     expect(init!.headers).toMatchObject({ 'X-Required-Permission': 'orderRec.scanToOrder' })
-    expect(JSON.parse(init!.body as string)).toEqual({ site: 'Rankin', items: [{ id: 7, quantity: 1 }] })
+    expect(JSON.parse(init!.body as string)).toEqual({ site: 'Rankin', category: 'FN', items: [{ id: 7, quantity: 1 }] })
   })
 
   it('keeps the draft after a failed save and restores it after remounting', async () => {
-    const view = render(<OrderRecCreate />)
+    const view = renderReady()
     scan()
     await loaded()
     vi.mocked(fetch).mockResolvedValueOnce(response({ message: 'Unable to create this order.' }, 500))
@@ -399,7 +416,7 @@ describe('Scan to Order', () => {
   })
 
   it.each(['Enter', 'Tab'])('automatically adds a scan ending in %s without focusing UPC', async terminator => {
-    render(<OrderRecCreate />)
+    renderReady()
     scannerKeys(document.body, '012345678905', terminator)
     await loaded()
     expect(screen.getByLabelText('UPC barcode')).toHaveValue('012345678905')
@@ -408,7 +425,7 @@ describe('Scan to Order', () => {
   })
 
   it('automatically adds a scan without an Enter or Tab suffix', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scannerKeys(document.body)
     await loaded()
     expect(screen.getByLabelText('UPC barcode')).toHaveValue('012345678905')
@@ -416,7 +433,7 @@ describe('Scan to Order', () => {
   })
 
   it('scans while editing a quantity without inserting barcode digits into it', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await loaded()
     fireEvent.click(screen.getByLabelText('Increase Coffee'))
@@ -432,7 +449,7 @@ describe('Scan to Order', () => {
   })
 
   it('allows ordinary keyboard quantity editing, caret insertion, and arrow keys', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await loaded()
     const quantity = screen.getByRole('spinbutton') as HTMLInputElement
@@ -452,7 +469,7 @@ describe('Scan to Order', () => {
   })
 
   it('accepts a barcode pasted by a scanner while a quantity has focus', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scan()
     await loaded()
     const quantity = screen.getByRole('spinbutton')
@@ -463,7 +480,7 @@ describe('Scan to Order', () => {
   })
 
   it('keeps consecutive rapid scans in order and does not add twice for a trailing Enter', async () => {
-    render(<OrderRecCreate />)
+    renderReady()
     scannerKeys(document.body, '012345678905', 'Enter')
     fireEvent.keyDown(document.body, { key: 'Enter' })
     scannerKeys(document.body, '012345678905', 'Tab')
@@ -472,9 +489,181 @@ describe('Scan to Order', () => {
   })
 
   it('removes scanner listeners on leaving the page', async () => {
-    const view = render(<OrderRecCreate />)
+    const view = renderReady()
     view.unmount()
     scannerKeys(document.body, '012345678905', 'Enter')
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  describe('category and vendor setup', () => {
+    const vendorsOk = () => vi.mocked(fetch).mockImplementation(((url: string) =>
+      Promise.resolve(String(url).includes('/scan/vendors') ? response(vendors) : response(item))) as typeof fetch)
+    const chooseVendor = (name: string) => fireEvent.change(screen.getByLabelText('Vendor'), { target: { value: vendors.find(v => v.name === name)!.id } })
+    const storageKey = 'order-rec-scan:store-user:Rankin'
+    const lineItem = { ...item, quantity: 1 }
+
+    it('offers exactly Vapes, Cannabis, Convenience, GRE, FN and Quota', () => {
+      render(<OrderRecCreate />)
+      expect(screen.getAllByRole('radio').map(radio => (radio as HTMLInputElement).value)).toEqual(['Vapes', 'Cannabis', 'Convenience', 'GRE', 'FN', 'Quota'])
+      expect(screen.queryByRole('radio', { name: 'Cigarettes' })).not.toBeInTheDocument()
+    })
+
+    it('does not allow scanning until a category is chosen', () => {
+      render(<OrderRecCreate />)
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled()
+      expect(screen.getByText('Choose a category to start scanning.', { selector: '#order-scan-status' })).toBeInTheDocument()
+      scannerKeys(document.body, '012345678905', 'Enter')
+      expect(fetch).not.toHaveBeenCalled()
+      expect(screen.queryByRole('combobox', { name: 'Vendor' })).not.toBeInTheDocument()
+    })
+
+    it.each(['Vapes', 'Cannabis', 'GRE', 'FN', 'Quota'])('starts scanning straight away for %s, without asking for a vendor', async category => {
+      render(<OrderRecCreate />)
+      chooseCategory(category)
+      expect(screen.getByLabelText('UPC barcode')).toBeEnabled()
+      expect(screen.queryByLabelText('Vendor', { selector: 'select' })).not.toBeInTheDocument()
+      expect(screen.getByText('Head office will select the vendor after you submit.')).toBeInTheDocument()
+      scan()
+      await loaded()
+      expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/scan/vendors'), expect.anything())
+    })
+
+    it('asks for a Convenience vendor from this store\'s list and only then allows scanning', async () => {
+      vendorsOk()
+      render(<OrderRecCreate />)
+      chooseCategory('Convenience')
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+      await waitFor(() => expect(screen.getByRole('option', { name: 'Core-Mark' })).toBeInTheDocument())
+      expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/order-rec/scan/vendors?site=Rankin')
+      expect(screen.getByText('Choose a vendor to start scanning.', { selector: '#order-scan-status' })).toBeInTheDocument()
+      scannerKeys(document.body, '012345678905', 'Enter')
+      expect(fetch).toHaveBeenCalledTimes(1)
+      chooseVendor('Core-Mark')
+      expect(screen.getByLabelText('UPC barcode')).toBeEnabled()
+      scan()
+      await loaded()
+    })
+
+    it('saves the category and vendor ID with the order', async () => {
+      vendorsOk()
+      renderReady('Convenience')
+      await waitFor(() => expect(screen.getByRole('option', { name: 'Acme Snacks' })).toBeInTheDocument())
+      chooseVendor('Acme Snacks')
+      scan()
+      await loaded()
+      vi.mocked(fetch).mockImplementation((() => Promise.resolve(response({ _id: 'new-order' }, 201))) as typeof fetch)
+      fireEvent.click(screen.getByRole('button', { name: 'Create order rec' }))
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith({ to: '/order-rec/$id', params: { id: 'new-order' } }))
+      const [, init] = vi.mocked(fetch).mock.calls.at(-1)!
+      expect(JSON.parse(init!.body as string)).toEqual({ site: 'Rankin', category: 'Convenience', vendorId: vendors[1].id, items: [{ id: 7, quantity: 1 }] })
+    })
+
+    it('forgets the vendor when the category changes away from Convenience', async () => {
+      vendorsOk()
+      render(<OrderRecCreate />)
+      chooseCategory('Convenience')
+      await waitFor(() => expect(screen.getByRole('option', { name: 'Core-Mark' })).toBeInTheDocument())
+      chooseVendor('Core-Mark')
+      chooseCategory('Quota')
+      expect(screen.queryByLabelText('Vendor', { selector: 'select' })).not.toBeInTheDocument()
+      chooseCategory('Convenience')
+      await waitFor(() => expect(screen.getByLabelText('Vendor')).toHaveValue(''))
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+    })
+
+    it('locks the category and vendor while the order has items', async () => {
+      vendorsOk()
+      render(<OrderRecCreate />)
+      chooseCategory('Convenience')
+      await waitFor(() => expect(screen.getByRole('option', { name: 'Core-Mark' })).toBeInTheDocument())
+      chooseVendor('Core-Mark')
+      expect(screen.getByRole('radio', { name: 'FN' })).toBeEnabled()
+      scan()
+      await loaded()
+      expect(screen.getByRole('radio', { name: 'FN' })).toBeDisabled()
+      expect(screen.getByLabelText('Vendor')).toBeDisabled()
+      expect(screen.getByText('Store, category and vendor are locked while this order has items.')).toBeInTheDocument()
+      fireEvent.click(screen.getByLabelText('Remove Coffee'))
+      expect(screen.getByRole('radio', { name: 'FN' })).toBeEnabled()
+    })
+
+    it('locks the setup while a lookup is still pending', async () => {
+      let resolve!: (value: Response) => void
+      renderReady('Quota')
+      vi.mocked(fetch).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      scan()
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+      expect(screen.getByRole('radio', { name: 'Vapes' })).toBeDisabled()
+      resolve(response(item))
+      await loaded()
+    })
+
+    it('restores the category and vendor with a saved draft', async () => {
+      sessionStorage.setItem(storageKey, JSON.stringify({ items: [lineItem], category: 'Convenience', vendor: vendors[0] }))
+      vendorsOk()
+      render(<OrderRecCreate />)
+      expect(screen.getByRole('radio', { name: 'Convenience' })).toBeChecked()
+      expect(screen.getByLabelText('Vendor')).toHaveValue(vendors[0].id)
+      expect(screen.getByText('Coffee')).toBeInTheDocument()
+      expect(screen.getByLabelText('UPC barcode')).toBeEnabled()
+      await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+      expect(screen.getByLabelText('Vendor')).toHaveValue(vendors[0].id)
+    })
+
+    it('asks again when the saved vendor is no longer offered for the store', async () => {
+      sessionStorage.setItem(storageKey, JSON.stringify({ items: [lineItem], category: 'Convenience', vendor: { id: '507f1f77bcf86cd799439099', name: 'Gone Vendor' } }))
+      vendorsOk()
+      render(<OrderRecCreate />)
+      await waitFor(() => expect(screen.getByLabelText('Vendor')).toHaveValue(''))
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeDisabled()
+      expect(screen.getByText(/no longer available for this store/)).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: 'Convenience' })).toBeEnabled()
+    })
+
+    it('keeps a draft saved before categories existed and asks for a category before it can be saved', () => {
+      sessionStorage.setItem(storageKey, JSON.stringify({ items: [lineItem] }))
+      render(<OrderRecCreate />)
+      expect(screen.getByText('Coffee')).toBeInTheDocument()
+      expect(screen.getByRole('radio', { name: 'FN' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeDisabled()
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+      chooseCategory('FN')
+      expect(screen.getByRole('button', { name: 'Create order rec' })).toBeEnabled()
+    })
+
+    it.each([
+      ['an unknown category', { category: 'Cigarettes' }],
+      ['a vendor with a non-Convenience category', { category: 'FN', vendor: vendors[0] }],
+      ['a malformed vendor ID', { category: 'Convenience', vendor: { id: 'x', name: 'Bad' } }],
+    ])('ignores a saved draft setup with %s', async (_label, setup) => {
+      sessionStorage.setItem(storageKey, JSON.stringify({ items: [lineItem], ...setup }))
+      vendorsOk()
+      render(<OrderRecCreate />)
+      expect(screen.queryByRole('radio', { name: 'Cigarettes' })).not.toBeInTheDocument()
+      if (setup.category === 'FN') expect(screen.queryByLabelText('Vendor', { selector: 'select' })).not.toBeInTheDocument()
+      else expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+    })
+
+    it('lets the store retry when vendors cannot be loaded', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce(response({ message: 'Unable to load vendors.' }, 500))
+      render(<OrderRecCreate />)
+      chooseCategory('Convenience')
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Vendors could not be loaded.'))
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+      vendorsOk()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(screen.getByRole('option', { name: 'Core-Mark' })).toBeInTheDocument())
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+
+    it('says so when the store has no Convenience vendors', async () => {
+      vi.mocked(fetch).mockResolvedValue(response([]))
+      render(<OrderRecCreate />)
+      chooseCategory('Convenience')
+      await waitFor(() => expect(screen.getByText(/No Convenience vendors are set up for this store/)).toBeInTheDocument())
+      expect(screen.getByLabelText('UPC barcode')).toBeDisabled()
+    })
   })
 })

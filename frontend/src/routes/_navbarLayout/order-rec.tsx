@@ -26,13 +26,26 @@ function RouteComponent() {
   // const access = user?.access || '{}' //markpoint
   const access = user?.access || {}
 
+  // The tabs form one joined group, so the rounding depends on which tabs this user can see:
+  // only the first keeps a rounded left edge and only the last keeps a rounded right edge.
+  const shownTabs = [
+    access?.orderRec?.value && access.orderRec.scanToOrder === true && 'scan',
+    access?.orderRec?.upload && 'upload',
+    'list', // always shown
+    access?.orderRec?.workflow && 'workflow',
+  ].filter(Boolean)
+  const corners = (tab: string) => {
+    const index = shownTabs.indexOf(tab)
+    return [index > 0 && 'rounded-l-none', index < shownTabs.length - 1 && 'rounded-r-none'].filter(Boolean).join(' ')
+  }
+
   return (
     <div className="pt-5 flex w-full min-w-0 flex-col items-center">
       {/* Grouped navigation buttons for Order Rec sections */}
       <div className="flex flex-wrap justify-center gap-y-2 mb-4 px-2">
         {access?.orderRec?.value && access.orderRec.scanToOrder === true && (
           <Link to="/order-rec/create">
-            <Button variant={isCreateActive ? 'default' : 'outline'} className="h-11 rounded-r-none">Scan to Order</Button>
+            <Button variant={isCreateActive ? 'default' : 'outline'} className={`h-11 ${corners('scan')}`}>Scan to Order</Button>
           </Link>
         )}
         {/* Upload tab button, shown only if user has upload access */}
@@ -41,7 +54,7 @@ function RouteComponent() {
           <Link to="/order-rec" activeOptions={{ exact: true }}>
             <Button
               {...(isUploadActive ? {} : { variant: 'outline' } as object)}
-              className="h-11 rounded-r-none"
+              className={`h-11 ${corners('upload')}`}
             >
               Upload
             </Button>
@@ -52,8 +65,7 @@ function RouteComponent() {
         <Link to="/order-rec/list" search={{ site: user?.location || '' }}>
           <Button
             {...(isListActive ? {} : { variant: 'outline' } as object)}
-            // className={`${access.component_order_rec_upload ? 'rounded-l-none rounded-r-none' : ''}`} //markpoint
-            className={`h-11 ${access?.orderRec?.upload ? 'rounded-l-none rounded-r-none' : ''}`}
+            className={`h-11 ${corners('list')}`}
           >
             List
           </Button>
@@ -65,8 +77,7 @@ function RouteComponent() {
           <Link to="/order-rec/workflow">
             <Button
               {...(isDashboardActive ? {} : { variant: 'outline' } as object)}
-              // className={`${access.component_order_rec_upload ? 'rounded-l-none' : ''}`} //markpoint
-              className={`h-11 ${access?.orderRec?.upload ? 'rounded-l-none' : ''}`}
+              className={`h-11 ${corners('workflow')}`}
             >
               Workflow
             </Button>

@@ -2,8 +2,9 @@ const express = require('express');
 const mongoose = require('mongoose');
 const { requireOrderRecPermission, requireStoreAccess } = require('../services/orderRecScanner');
 const { logChange } = require('../middleware/changeLogger');
+const { resolveVinUpdates } = require('../services/orderRecVins');
 
-function createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap, recordChange = logChange }) {
+function createOrderRecVendorRouter({ OrderRec, Vendor, Location, getOrderRecExportVins, getPermissionMap, recordChange = logChange }) {
   const router = express.Router();
   router.patch('/:id/vendor', async (req, res) => {
     try {
@@ -21,6 +22,9 @@ function createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap, record
       }
       const vendorDoc = await Vendor.findOne({ _id: vendor, location: order.site }).lean();
       if (!vendorDoc) return res.status(400).json({ message: 'Select a vendor for this store.' });
+      // The vendor is what makes a VIN knowable, so save VINs on the items now. A failed lookup
+      // only leaves them blank; it must not block the assignment.
+      const vinUpdates = await resolveVinUpdates({ order, vendorDoc, Location, getOrderRecExportVins });
       // Check again in the write: two reviewers must not overwrite each other.
       const updated = await OrderRec.findOneAndUpdate({
         _id: order._id, source: 'scanner', vendor: { $in: ['', null] },
@@ -29,6 +33,7 @@ function createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap, record
       }, { $set: {
         vendor,
         filename: OrderRec.buildFilename(vendorDoc.name, order.createdAt, order.integerId),
+        ...vinUpdates,
       } }, { new: true, runValidators: true });
       if (!updated) return res.status(409).json({ message: 'This order changed while assigning its vendor. Refresh and try again.' });
       await recordChange(req, {

@@ -23,6 +23,7 @@ export const orderRecService = {
   workflow<T>(week: string) { return orderRecApi.workflow<T>(week, ctx('order-rec.workflow', 'read', `Order Rec workflow viewed for week of ${week}`, 'orderRec.workflow')) },
   range<T>(query: Record<string, unknown>) { return orderRecApi.range<T>(query, ctx('order-rec.dashboard', 'read', `Order Rec dashboard viewed${query.site ? ` for ${query.site}` : ''}`)) },
   get<T>(id: string, source = 'order-rec.detail') { return orderRecApi.get<T>(id, ctx(source, 'read', `Order Rec ${id} opened`, 'orderRec.id')) },
+  exportVins<T>(id: string) { return orderRecApi.exportVins<T>(id, ctx('order-rec.detail', 'read', `Vendor item numbers loaded for Order Rec ${id}`, 'orderRec.id')) },
   create<T extends Record<string, any>, R = unknown>(input: T, source = 'order-rec.create') { return orderRecApi.create<T, R>(input, ctx(source, 'create', `Order Rec creation requested for ${input.site || 'unknown site'}`, 'orderRec.upload')) },
   update<T, R = unknown>(order: any, input: T, source = 'order-rec.detail', purpose = 'Order Rec updated') { return orderRecApi.update<T, R>(order._id || order, input, ctx(source, 'update', `${purpose}: ${label(order)}`, 'orderRec.id')) },
   updateItem<T, R = unknown>(order: any, catIdx: number, itemIdx: number, input: T) { return orderRecApi.updateItem<T, R>(order._id || order, catIdx, itemIdx, input, ctx('order-rec.detail', 'update', `Order Rec item updated: ${label(order)}`, 'orderRec.id')) },
@@ -34,6 +35,9 @@ export const orderRecService = {
   lookupScanItem<T>(site: string, upc: string, metrics?: ScanMetricsMode, signal?: AbortSignal) {
     const message = metrics === 'background' ? `Scan to Order item figures requested at ${site}` : `Barcode looked up for store-created Order Rec at ${site}`
     return orderRecApi.lookupScanItem<T>(site, upc, { ...ctx('order-rec.scanner', 'read', message), signal }, metrics)
+  },
+  listScanVendors<T>(site: string, signal?: AbortSignal) {
+    return orderRecApi.listScanVendors<T>(site, { ...ctx('order-rec.scanner', 'read', `Convenience vendors loaded for Scan to Order at ${site}`, 'orderRec.scanToOrder'), signal })
   },
   createScan<T extends { site?: string }, R = unknown>(input: T) { return orderRecApi.createScan<T, R>(input, ctx('order-rec.scanner', 'create', `Store-created Order Rec submitted for ${input.site || 'unknown site'}`, 'orderRec.scanToOrder')) },
   coremarkPriceBook<T>(upcs: string[]) { return orderRecApi.coremarkPriceBook<T>(upcs, ctx('order-rec.detail', 'read', `CoreMark price book loaded for ${upcs.length} Order Rec items`)) },

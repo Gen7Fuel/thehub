@@ -19,6 +19,10 @@ import { useAuth } from "@/context/AuthContext";
 import { isActuallyOnline } from "@/lib/network";
 import { orderRecService } from '@/api/order-rec/order-rec.service'
 import { vendorsService } from '@/api/vendors/vendors.service'
+import { buildCoreMarkTemplate, templateCandidates } from '@/lib/coreMarkTemplate'
+import type { PriceBook } from '@/lib/coreMarkTemplate'
+import { loadVendorVins } from '@/lib/orderRecVendorVins'
+import type { ReportingVendorVins, VinVendor } from '@/lib/orderRecVendorVins'
 import { isApiError } from '@/api/core/errors'
 // import { Switch } from "@/components/ui/switch";
 
@@ -1090,69 +1094,39 @@ function RouteComponent() {
   async function handleTemplate(): Promise<void> {
     if (!orderRec) return;
 
-    // Left-pad a cleaned GTIN to a 14-character UPC. Returns null if the
-    // value is missing or non-numeric, so the row can be skipped.
-    const toUpc14 = (raw: string): string | null => {
-      const cleaned = (raw ?? "").replace(/\s+/g, "");
-      if (!/^\d+$/.test(cleaned)) return null;
-      return cleaned.length < 14 ? cleaned.padStart(14, "0") : cleaned;
-    };
+    // Items to order that have a usable GTIN; the price book and VIN lookups are keyed by their UPCs.
+    const candidates = templateCandidates<any>(orderRec.categories);
 
-    // Strip non-breaking spaces / zero-width characters that sometimes sneak
-    // into vendor data — Excel reads this file as ANSI text (no BOM), so a
-    // UTF-8-encoded U+00A0 renders as a stray "A" instead of a blank space.
-    const cleanText = (raw: string): string =>
-      (raw ?? "").replace(/[\u00A0\u200B-\u200D\uFEFF]/g, "").trim();
-
-    // Flatten all items from all categories, skipping casesToOrder <= 0 and
-    // missing/non-numeric GTINs, before looking up UOM/MOQ data.
-    const candidates: { item: any; upc: string }[] = [];
-    orderRec.categories.forEach((cat: any) =>
-      cat.items
-        .filter((item: any) => Number(item.casesToOrder) > 0)
-        .forEach((item: any) => {
-          const upc = toUpc14(item.gtin);
-          if (upc !== null) candidates.push({ item, upc });
-        })
-    );
-
-    // Look up UOM + Case/Each MOQ from the CoreMark price book (Azure SQL)
-    // for every candidate UPC. On any failure, fall back to blank UOM and no
-    // MOQ enforcement for all items — same as the per-item no-match case.
-    let priceBook: Record<string, { uom: string; caseMoq: number; eachMoq: number }> = {};
+    // UOM and minimum order quantities come from the CoreMark price book (Azure SQL). Items saved without a VIN
+    // get one from the selected vendor, then the reporting database. Either lookup failing is not fatal: the
+    // affected rows fall back to blank UOM / no minimum, or to a blank SKU.
+    let priceBook: PriceBook = {};
+    let vins = new Map<string, string | null>();
     setGeneratingTemplate(true);
     try {
       const uniqueUpcs = [...new Set(candidates.map((c) => c.upc))];
-      priceBook = await orderRecService.coremarkPriceBook<typeof priceBook>(uniqueUpcs) || {};
-    } catch (err) {
-      console.error("Failed to fetch CoreMark price book data:", err);
+      [priceBook, vins] = await Promise.all([
+        orderRecService.coremarkPriceBook<PriceBook>(uniqueUpcs)
+          .then((book) => book || {})
+          .catch((err) => {
+            console.error("Failed to fetch CoreMark price book data:", err);
+            return {} as PriceBook;
+          }),
+        loadVendorVins(
+          orderRec,
+          candidates.map((c) => c.item),
+          (vendor) => vendorsService.get<VinVendor>(vendor, 'order-rec.detail', AbortSignal.timeout(5_000)),
+          (orderId) => orderRecService.exportVins<ReportingVendorVins>(orderId),
+        ).catch((err) => {
+          console.error("Failed to look up vendor item numbers:", err);
+          return new Map<string, string | null>();
+        }),
+      ]);
     } finally {
       setGeneratingTemplate(false);
     }
 
-    const rows: string[] = candidates.map(({ item, upc }) => {
-      const match = priceBook[upc];
-      const quantityOrdered = Number(item.casesToOrder) || 0;
-
-      // No match in the price book: include the item, but leave UOM blank
-      // and don't enforce any minimum order quantity.
-      if (!match) {
-        return [cleanText(item.vin), upc, "", quantityOrdered, 0].join("\t");
-      }
-
-      // A case that only holds 1 unit isn't really a "case" — always export
-      // it as EA regardless of what the price book says, and enforce the
-      // each-unit MOQ to match.
-      const isSingleUnitCase = Number(item.unitInCase) === 1;
-      const uom = isSingleUnitCase ? "EA" : match.uom;
-      const moq = isSingleUnitCase || match.uom === "EA" ? match.eachMoq : match.caseMoq;
-      const quantity = Math.max(quantityOrdered, moq);
-
-      return [cleanText(item.vin), upc, uom, quantity, 0].join("\t");
-    });
-
-    const header = ["SKU", "UPC", "UOM", "Quantity", "Shelf Tags"].join("\t");
-    const content = [header, ...rows].join("\r\n");
+    const content = buildCoreMarkTemplate(candidates, priceBook, vins);
 
     // Saved with a .xls extension so double-clicking opens it directly in
     // Excel — Excel sniffs the content and parses the tab-delimited text

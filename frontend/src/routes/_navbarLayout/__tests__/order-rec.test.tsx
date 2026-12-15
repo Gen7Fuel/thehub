@@ -1,6 +1,6 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 
 // ─── Hoisted mutable state ─────────────────────────────────────────────────────
 
@@ -158,6 +158,27 @@ describe('Scan to Order tab permission', () => {
     mockUseAuth.mockReturnValueOnce({ user: { location: 'Rankin', access: { orderRec: { value: true, scanToOrder: true } } } })
     renderWithSuspense(<OrderRecLayout />)
     await waitFor(() => expect(screen.getByRole('link', { name: 'Scan to Order' })).toHaveAttribute('href', '/order-rec/create'), { timeout: 5000 })
+  })
+})
+
+describe('Order Rec tab group corners', () => {
+  const everything = { value: true, scanToOrder: true, upload: true, workflow: true }
+  const radius = (button: HTMLElement) => ({ left: !button.className.includes('rounded-l-none'), right: !button.className.includes('rounded-r-none') })
+
+  it.each([
+    ['every tab', everything, ['Scan to Order', 'Upload', 'List', 'Workflow']],
+    ['Scan to Order and Upload without Workflow', { ...everything, workflow: false }, ['Scan to Order', 'Upload', 'List']],
+    ['Scan to Order next to List only', { value: true, scanToOrder: true }, ['Scan to Order', 'List']],
+    ['no Scan to Order', { ...everything, scanToOrder: false }, ['Upload', 'List', 'Workflow']],
+    ['List alone', { value: true }, ['List']],
+  ])('joins the tabs so only the outer corners are rounded with %s', async (_label, orderRec, names) => {
+    mockUseAuth.mockReturnValueOnce({ user: { location: 'Rankin', access: { orderRec } } })
+    renderWithSuspense(<OrderRecLayout />)
+    await waitFor(() => expect(screen.getByRole('link', { name: 'List' })).toBeInTheDocument(), { timeout: 5000 })
+    const buttons = names.map(name => within(screen.getByRole('link', { name })).getByRole('button'))
+    buttons.forEach((button, index) => {
+      expect(radius(button), names[index]).toEqual({ left: index === 0, right: index === names.length - 1 })
+    })
   })
 })
 

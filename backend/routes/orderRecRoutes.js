@@ -8,7 +8,7 @@ const ProductCategory = require('../models/ProductCategory');
 const Location = require('../models/Location');
 const Role = require('../models/Role');
 const User = require('../models/User');
-const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics } = require('../services/sqlService');
+const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics, getOrderRecExportVins } = require('../services/sqlService');
 const { isOffPlanogram, loadPlanogramGtinSet } = require('../utils/planogram');
 const { calcSingleVendorLeadTime } = require('../utils/calcSingleVendorLeadTime');
 const { pushNotification } = require('../services/notificationService');
@@ -16,13 +16,15 @@ const { createOrderRecScanRouter } = require('./orderRecScanRoutes');
 const { getPg } = require('../config/pg');
 const { getPermissionMap } = require('../utils/permissionStore');
 const { createOrderRecVendorRouter } = require('./orderRecVendorRoutes');
+const { createOrderRecExportRouter } = require('./orderRecExportRoutes');
 const { ensureVendorAssigned } = require('../services/orderRecScanner');
 const { logChange } = require('../middleware/changeLogger');
 
 const requestSource = (req, fallback) => req.headers['x-action-source'] || fallback;
 
-router.use('/scan', createOrderRecScanRouter({ getPg, Location, getPermissionMap, createOrderRec, getScanItemMetrics }));
-router.use(createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap }));
+router.use('/scan', createOrderRecScanRouter({ getPg, Location, Vendor, getPermissionMap, createOrderRec, getScanItemMetrics }));
+router.use(createOrderRecVendorRouter({ OrderRec, Vendor, Location, getOrderRecExportVins, getPermissionMap }));
+router.use(createOrderRecExportRouter({ OrderRec, Vendor, Location, getPermissionMap, getOrderRecExportVins }));
 
 // Get all
 router.get('/', async (req, res) => {
@@ -735,7 +737,7 @@ router.post('/', createOrderRec);
 
 async function createOrderRec(req, res) {
   try {
-    let { categories, site, vendor, email, includeStationSupplies } = req.body;
+    let { categories, site, vendor, email, includeStationSupplies, scanCategory } = req.body;
 
     console.log('includeStationSupplies:', includeStationSupplies);
     console.log('Looking for vendor:', { _id: vendor, location: site });
@@ -886,6 +888,8 @@ async function createOrderRec(req, res) {
       statusHistory: [{ status: "Created", timestamp: new Date() }],
       comments: [],
       source: req.orderRecSource === 'scanner' ? 'scanner' : 'upload',
+      // Only the validated scanner route may set this; the public create route cannot.
+      scanCategory: req.orderRecSource === 'scanner' ? scanCategory || '' : '',
       planogramCheckedAt: planogramGtins ? new Date() : null
     });
 
