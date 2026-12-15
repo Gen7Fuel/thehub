@@ -101,6 +101,12 @@ async function saveAccount(req, res, siteId, accountId) {
       display_order: index,
     };
   });
+  for (const effect of ['in', 'out']) {
+    const cashColumns = definitions.filter(column => column.balance_effect === effect);
+    if (cashColumns.length > 1 || cashColumns.some(column => !column.is_active)) {
+      fail(400, 'Use at most one Cash In and one Cash Out column. Both must be active.');
+    }
+  }
   const actor = String(req.user._id);
   const result = await getPg().transaction(async trx => {
     const scope = { id: accountId, site_id: siteId };
@@ -188,7 +194,7 @@ router.get('/:id/change-logs', manage, requirePermission(`${manageAccounts}.view
         AND original.account_id = reversal.account_id
       JOIN cash_account_columns col ON col.id = original.account_column_id
       LEFT JOIN cash_account_entries replacement ON replacement.account_id = reversal.account_id
-        AND reversal.posting_key LIKE 'cash-account-edit:%:reversal'
+        AND right(reversal.posting_key, length(':reversal')) = ':reversal'
         AND replacement.posting_key = left(reversal.posting_key, -length(':reversal'))
       WHERE reversal.account_id = ? AND reversal.recorded_at >= ? AND reversal.recorded_at < ?
       ORDER BY reversal.recorded_at DESC, reversal.id DESC

@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format, subDays } from 'date-fns'
+import { Image } from 'lucide-react'
 import { cashAccountService, type BalanceEffect, type CashAccount, type CashAccountChange, type CashAccountInput } from '@/api/cash-accounts/cash-accounts.service'
 import { SitePicker } from '@/components/custom/sitePicker'
 import { Button } from '@/components/ui/button'
@@ -93,15 +94,35 @@ const changeTags = {
   reversed: { label: 'Reversed', className: 'border-border text-muted-foreground' },
 }
 
-function EntryDetails({ label, entry }: { label: string; entry: CashAccountChange['before'] }) {
+function EntryDetails({ label, entry, before }: {
+  label: string; entry: CashAccountChange['before']; before?: CashAccountChange['before']
+}) {
+  const proof = entry.proof_file_key || null
+  const proofStatus = !before ? undefined
+    : (before.proof_file_key || null) === proof ? 'Unchanged'
+    : proof ? 'Changed' : 'Removed'
+
   return (
     <div className="min-w-0 space-y-1 rounded-md bg-muted/50 p-3 text-sm">
       <p className="font-medium">{label} · Entry #{entry.id}</p>
       <p>{entry.business_date} · {formatCashAccountMoney(entry.amount_cents)}</p>
       {entry.description && <p className="whitespace-pre-wrap break-words">{entry.description}</p>}
-      {entry.proof_file_key && (
-        <a className="underline" target="_blank" rel="noreferrer" href={`/cdn/download/${encodeURIComponent(entry.proof_file_key)}`}>View proof</a>
-      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">Proof:</span>
+        {proof ? (
+          <Button asChild size="icon" variant="outline" className="size-9 border-blue-300 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:border-blue-800 dark:text-blue-400 dark:hover:bg-blue-950 dark:hover:text-blue-300">
+            <a aria-label={`Open proof photo for ${label.toLowerCase()}`} title="Open proof photo"
+              target="_blank" rel="noreferrer" href={`/cdn/download/${encodeURIComponent(proof)}`}>
+              <Image aria-hidden="true" />
+            </a>
+          </Button>
+        ) : <span className="text-muted-foreground">No proof attached</span>}
+        {proofStatus && (
+          <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${
+            changeTags[proofStatus === 'Changed' ? 'edited' : proofStatus === 'Removed' ? 'deleted' : 'reversed'].className
+          }`}>{proofStatus}</span>
+        )}
+      </div>
     </div>
   )
 }
@@ -148,7 +169,7 @@ function ChangeLogsDialog({ site, account, close }: { site: string; account: Cas
               </p>
               <div className={log.after ? 'grid gap-2 sm:grid-cols-2' : ''}>
                 <EntryDetails label={log.after ? 'Before' : 'Original entry'} entry={log.before} />
-                {log.after && <EntryDetails label="After" entry={log.after} />}
+                {log.after && <EntryDetails label="After" entry={log.after} before={log.before} />}
               </div>
             </li>
           ))}
@@ -179,6 +200,7 @@ function AccountDialog({ site, account, close }: { site: string; account?: CashA
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['cash-accounts', site] }),
+        queryClient.invalidateQueries({ queryKey: ['payable-cash-accounts', site] }),
         queryClient.invalidateQueries({ queryKey: ['cash-account-entries', site] }),
       ])
       close()
@@ -186,7 +208,14 @@ function AccountDialog({ site, account, close }: { site: string; account?: CashA
   })
   const changeColumn = (index: number, changes: Partial<CashAccountInput['columns'][number]>) =>
     setColumns(previous => previous.map((column, i) => i === index ? { ...column, ...changes } : column))
-  const submit = (event: FormEvent) => { event.preventDefault(); save.mutate() }
+  const invalidColumns = (['in', 'out'] as const).some(effect => {
+    const matches = columns.filter(column => column.balanceEffect === effect)
+    return matches.length > 1 || matches.some(column => !column.isActive)
+  })
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (!invalidColumns) save.mutate()
+  }
 
   return (
     <Dialog open onOpenChange={open => { if (!open && !save.isPending) close() }}>
@@ -212,7 +241,7 @@ function AccountDialog({ site, account, close }: { site: string; account?: CashA
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="font-medium">Columns</h3>
-              <Button type="button" size="sm" variant="outline" disabled={columns.length >= 50} onClick={() => setColumns(previous => [...previous, newColumn()])}>Add Column</Button>
+              <Button type="button" size="sm" variant="outline" disabled={columns.length >= 50} onClick={() => setColumns(previous => [...previous, { ...newColumn(), balanceEffect: 'none' }])}>Add Column</Button>
             </div>
             {columns.map((column, index) => (
               <fieldset key={column.id ?? `new-${index}`} className="space-y-2 rounded-md border p-3">
@@ -221,25 +250,34 @@ function AccountDialog({ site, account, close }: { site: string; account?: CashA
                   <label className="text-sm">Name<Input required maxLength={100} value={column.name} onChange={event => changeColumn(index, { name: event.target.value })} /></label>
                   <div className="space-y-1 text-sm">
                     <span>Balance effect</span>
-                    <Select value={column.balanceEffect} onValueChange={value => changeColumn(index, { balanceEffect: value as BalanceEffect })}>
+                    <Select value={column.balanceEffect} onValueChange={value => changeColumn(index, {
+                      balanceEffect: value as BalanceEffect, ...(value !== 'none' && { isActive: true }),
+                    })}>
                       <SelectTrigger aria-label={`Column ${index + 1} balance effect`}><SelectValue /></SelectTrigger>
-                      <SelectContent>{Object.entries(effects).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}</SelectContent>
+                      <SelectContent>{Object.entries(effects).map(([value, label]) => (
+                        <SelectItem key={value} value={value} disabled={value !== 'none' && value !== column.balanceEffect &&
+                          columns.some(other => other.balanceEffect === value)}>{label}</SelectItem>
+                      ))}</SelectContent>
                     </Select>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-4 text-sm">
                   <label className="flex items-center gap-2"><input type="checkbox" checked={column.proofRequired} onChange={event => changeColumn(index, { proofRequired: event.target.checked })} /> Proof required</label>
-                  <label className="flex items-center gap-2"><input type="checkbox" checked={column.isActive} onChange={event => changeColumn(index, { isActive: event.target.checked })} /> Active column</label>
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={column.isActive} onChange={event => changeColumn(index, { isActive: event.target.checked })}
+                      disabled={column.balanceEffect !== 'none' && column.isActive} /> Active column
+                  </label>
                   <label className="flex items-center gap-2"><input type="checkbox" checked={column.manualEntryEnabled} onChange={event => changeColumn(index, { manualEntryEnabled: event.target.checked })} /> Manual Entry Enabled</label>
                   {!column.id && columns.length > 1 && <Button type="button" size="sm" variant="ghost" onClick={() => setColumns(previous => previous.filter((_, i) => i !== index))}>Remove</Button>}
                 </div>
               </fieldset>
             ))}
           </div>
+          {invalidColumns && <p role="alert" className="text-destructive">Use at most one Cash In and one Cash Out column. Both must be active.</p>}
           {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={save.isPending} onClick={close}>Cancel</Button>
-            <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save Account'}</Button>
+            <Button type="submit" disabled={save.isPending || invalidColumns}>{save.isPending ? 'Saving…' : 'Save Account'}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

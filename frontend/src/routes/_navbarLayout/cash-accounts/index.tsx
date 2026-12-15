@@ -107,7 +107,7 @@ function CashAccountsPage({ site, manage, authorized, canAdd, canEdit, canDelete
                   {account.columns.map(column => <th key={column.id} className="p-3 text-right">{column.name}{column.is_active ? '' : ' (inactive)'}</th>)}
                   <th className="p-3 text-right">Running Balance</th>
                   {canViewEntryOwner && <th className="p-3">Recorded By</th>}
-                  <th className="p-3">Actions</th>
+                  <th className="p-3 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody>

@@ -11,7 +11,10 @@ const { logChange } = require('../middleware/changeLogger');
 const { getPermissionMap } = require('../utils/permissionStore');
 const { pushNotification } = require('../services/notificationService');
 const { getPg } = require('../config/pg');
-const { postSafePayable, reversePayablePostings, syncPayablePosting } = require('../services/safesheetLedger');
+const { requirePermission } = require('../utils/requirePermission');
+const { insertSafePayable, postSafePayable, reversePayablePostings, syncPayablePosting } = require('../services/safesheetLedger');
+const { cashMethods, fundingAccounts, hasPayableSiteAccess, payableProofs, syncPayableCashAccount } = require('../services/payableCashAccounts');
+const requirePayables = requirePermission('payables');
 
 const requestSource = (req) => req.headers['x-action-source'] || 'payables';
 
@@ -78,7 +81,7 @@ router.get('/vendor-options', async (req, res) => {
 
     const [tags, historicalNames] = await Promise.all([
       PayableVendorTag.find({}).select('nameKey vendorName sageVendorId sageVendorName').lean(),
-      Payable.distinct('vendorName', { location: location._id, vendorName: { $type: 'string', $ne: '' } }),
+      Payable.distinct('vendorName', { location: location._id, cashAccountId: { $exists: false }, vendorName: { $type: 'string', $ne: '' } }),
     ]);
     const options = new Map();
     tags.forEach((tag) => options.set(tag.nameKey, tag));
@@ -156,6 +159,19 @@ router.put('/:id/sage-bill', async (req, res) => {
 });
 
 // GET single payable by ID
+router.get('/cash-accounts', requirePayables, async (req, res) => {
+  try {
+    if (typeof req.query.site !== 'string' || !req.query.site) return res.status(400).json({ error: 'Choose a site.' });
+    const location = await Location.findOne({ stationName: req.query.site }).select('stationName site').lean();
+    if (!location) return res.status(404).json({ error: 'Site not found.' });
+    if (!hasPayableSiteAccess(req.user, location)) return res.status(403).json({ error: 'You do not have access to this site.' });
+    res.json(await fundingAccounts(getPg(), location._id).select('account.id', 'account.name').orderBy('account.name'));
+  } catch (error) {
+    console.error('Could not load payable funding accounts:', error);
+    res.status(500).json({ error: 'Could not load Cash Accounts.' });
+  }
+});
+
 router.get('/:id', async (req, res) => {
   try {
     const payable = await Payable.findById(req.params.id)
@@ -172,9 +188,21 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST create new payable
-router.post('/', async (req, res) => {
+router.post('/', (req, res, next) => req.body?.cashAccountId === undefined ? next() : requirePayables(req, res, next), async (req, res) => {
   try {
-    const { vendorName, location, notes, paymentMethod, amount, images, date } = req.body;
+    const { vendorName, location, notes, paymentMethod, amount, images, date, cashAccountId } = req.body;
+    let fundingSite;
+    if (cashAccountId !== undefined) {
+      if (typeof cashAccountId !== 'string' || !/^[1-9]\d{0,18}$/.test(cashAccountId) ||
+          BigInt(cashAccountId) > 9223372036854775807n || !cashMethods.includes(paymentMethod) ||
+          !mongoose.isObjectIdOrHexString(location)) {
+        return res.status(400).json({ error: 'Select a valid Cash Account, site, and either Safe or Till.' });
+      }
+      fundingSite = await Location.findById(location).select('stationName site timezone').lean();
+      if (!fundingSite) return res.status(404).json({ error: 'Site not found.' });
+      if (!hasPayableSiteAccess(req.user, fundingSite)) return res.status(403).json({ error: 'You do not have access to this site.' });
+      if (images !== undefined) payableProofs(images);
+    }
     
     // Validation
     if (!vendorName || !location || !paymentMethod || amount === undefined) {
@@ -193,6 +221,7 @@ router.post('/', async (req, res) => {
 
     const payable = new Payable({
       vendorName,
+      cashAccountId,
       location,
       notes,
       paymentMethod,
@@ -201,7 +230,17 @@ router.post('/', async (req, res) => {
       date: dateStr,
     });
 
-    const savedPayable = await payable.save();
+    const savedPayable = fundingSite
+      ? await getPg().transaction(async trx => {
+        const account = await fundingAccounts(trx, fundingSite._id).where('account.id', cashAccountId)
+          .forUpdate().first('account.id', 'account.name');
+        if (!account) throw Object.assign(new Error('Select an active Cash Account with one Cash In column for this site.'), { status: 400 });
+        payable.vendorName = `Cash Account: ${account.name}`;
+        await syncPayableCashAccount(trx, payable, req.user._id, { location: fundingSite, account });
+        if (paymentMethod === 'safe') await insertSafePayable(trx, payable, fundingSite, req.user._id);
+        return payable.save();
+      })
+      : await payable.save();
 
     const populatedPayable = await Payable.findById(savedPayable._id)
       .populate('location', 'stationName csoCode timezone');
@@ -234,7 +273,7 @@ router.post('/', async (req, res) => {
     //   }
     // }
 
-    if (savedPayable.paymentMethod === 'safe') {
+    if (!fundingSite && savedPayable.paymentMethod === 'safe') {
       try {
         await postSafePayable(populatedPayable, req.user?._id);
       } catch (error) {
@@ -264,6 +303,7 @@ router.post('/', async (req, res) => {
 
     res.status(201).json(populatedPayable);
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
     if (error.name === 'ValidationError') {
       return res.status(400).json({ error: error.message });
     }
@@ -308,6 +348,28 @@ router.put('/:id', async (req, res) => {
     const before = await Payable.findById(req.params.id).lean();
     if (!before) return res.status(404).json({ error: 'Payable not found' });
 
+    if (before.cashAccountId) {
+      const linkedSite = await Location.findById(before.location).select('stationName site').lean();
+      if (!linkedSite || !hasPayableSiteAccess(req.user, linkedSite)) return res.status(403).json({ error: 'You do not have access to this site.' });
+      if (vendorName !== undefined && vendorName !== before.vendorName) {
+        return res.status(400).json({ error: 'The vendor name on a Cash Account transaction cannot be changed. Delete the payable and create a new one.' });
+      }
+      if ((paymentMethod !== undefined && !cashMethods.includes(paymentMethod)) ||
+          (amount !== undefined && (!Number.isSafeInteger(Math.round(amount * 100)) || Math.round(amount * 100) <= 0))) {
+        return res.status(400).json({ error: 'Cash Account funding requires Safe or Till and a positive amount.' });
+      }
+      if (images !== undefined) {
+        payableProofs(images);
+        if (!images.length && before.images?.length) {
+          const requiredProof = await getPg()('cash_account_entries as entry')
+            .join('cash_account_columns as column', 'column.id', 'entry.account_column_id')
+            .where({ 'entry.payable_id': String(before._id), 'column.proof_required': true }).first('entry.id');
+          if (requiredProof) return res.status(400).json({ error: 'Attach proof for this Cash Account.' });
+        }
+      }
+      delete updateData.vendorName;
+    }
+
     if (location !== undefined) {
       const requestedLocationId = location?._id ?? location;
       if (!mongoose.isObjectIdOrHexString(requestedLocationId) ||
@@ -343,12 +405,19 @@ router.put('/:id', async (req, res) => {
       });
     } catch (e) {}
 
-    if (dateField !== undefined || paymentMethod !== undefined || amount !== undefined) {
+    if (dateField !== undefined || paymentMethod !== undefined || amount !== undefined || (before.cashAccountId && images !== undefined)) {
       try {
-        await syncPayablePosting(payable._id, req.user?._id, { paymentMethodProvided: paymentMethod !== undefined });
+        await syncPayablePosting(payable._id, req.user?._id, {
+          paymentMethodProvided: paymentMethod !== undefined || Boolean(before.cashAccountId),
+          syncCashAccount: syncPayableCashAccount,
+        });
       } catch (error) {
         console.warn(`Safe Sheet sync failed for payable ${payable._id}:`, error.message);
-        return res.status(503).json({ error: 'Payable was saved, but Safe Sheet sync failed. Retry the update.' });
+        return res.status(503).json({
+          error: before.cashAccountId
+            ? 'Payable was saved, but ledger sync failed. Retry the update.'
+            : 'Payable was saved, but Safe Sheet sync failed. Retry the update.',
+        });
       }
     }
 
@@ -378,6 +447,7 @@ router.put('/:id', async (req, res) => {
 
     res.json(payable);
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
     if (error.name === 'ValidationError') {
       return res.status(400).json({ error: error.message });
     }
@@ -394,9 +464,15 @@ router.delete('/:id', async (req, res) => {
       return res.status(404).json({ error: 'Payable not found' });
     }
 
+    if (payable.cashAccountId) {
+      const linkedSite = await Location.findById(payable.location).select('stationName site').lean();
+      if (!linkedSite || !hasPayableSiteAccess(req.user, linkedSite)) return res.status(403).json({ error: 'You do not have access to this site.' });
+    }
+
     await getPg().transaction(async trx => {
       // Look up the source ID even if the payable's current method has changed.
       await reversePayablePostings(trx, payable._id, req.user?._id);
+      if (payable.cashAccountId) await syncPayableCashAccount(trx, payable, req.user._id, { deleting: true });
       // Mongo payout removal is paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
       // try {
       //   await Safesheet.findOneAndUpdate(

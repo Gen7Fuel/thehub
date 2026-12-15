@@ -108,13 +108,18 @@ async function postSafePayable(payable, actorId) {
     await lockPayable(trx, sourceKey);
     const saved = await Payable.findById(payable._id).lean();
     if (saved?.paymentMethod !== 'safe') return;
-    if (await payablePostings(trx, sourceKey).first('id')) return;
-    await trx(table).insert({
-      ...payableExpense(saved, location),
-      posting_key: `payable:${sourceKey}:expense_out`,
-      recorded_by: actorId == null ? null : String(actorId),
-    }).onConflict('posting_key').ignore();
+    await insertSafePayable(trx, saved, location, actorId);
   });
+}
+
+async function insertSafePayable(trx, payable, location, actorId) {
+  const sourceKey = String(payable._id);
+  if (await payablePostings(trx, sourceKey).first('id')) return;
+  await trx(table).insert({
+    ...payableExpense(payable, location),
+    posting_key: `payable:${sourceKey}:expense_out`,
+    recorded_by: actorId == null ? null : String(actorId),
+  }).onConflict('posting_key').ignore();
 }
 
 async function reversePayablePostings(trx, payableId, actorId) {
@@ -125,11 +130,12 @@ async function reversePayablePostings(trx, payableId, actorId) {
   for (const original of originals) await reversePosting(trx, original, actorId);
 }
 
-async function syncPayablePosting(payableId, actorId, { paymentMethodProvided }) {
+async function syncPayablePosting(payableId, actorId, { paymentMethodProvided, syncCashAccount }) {
   await getPg().transaction(async trx => {
     await lockPayable(trx, payableId);
     const payable = await Payable.findById(payableId).lean();
     if (!payable) return;
+    if (payable.cashAccountId && syncCashAccount) await syncCashAccount(trx, payable, actorId);
 
     const active = payablePostings(trx, payableId)
       .whereNull('reverses_entry_id').whereNull('reversed_by_entry_id').orderBy('id').forUpdate();
@@ -262,6 +268,6 @@ async function postDailyDeposit({ site, businessDate, findLegacyEntryId, actorId
 
 module.exports = {
   findSafesheetLocation, getDailySafeBalances, getBankDepositSlipKey,
-  nextPosting, reversePosting, postSafePayable, reversePayablePostings, syncPayablePosting,
+  nextPosting, reversePosting, insertSafePayable, postSafePayable, reversePayablePostings, syncPayablePosting,
   dailyCashCents, postDailyDeposit,
 };

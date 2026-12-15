@@ -17,7 +17,9 @@ function RouteComponent() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   
   // Get individual payable variables from store
-  const payableVendorName = useFormStore((state) => state.payableVendorName)
+  const vendorName = useFormStore(state => state.payableVendorName)
+  const cashAccount = useFormStore(state => state.payableCashAccount)
+  const payableVendorName = cashAccount ? `Cash Account: ${cashAccount.name}` : vendorName
   const payableLocation = useFormStore((state) => state.payableLocation)
   const payableNotes = useFormStore((state) => state.payableNotes)
   const payablePaymentMethod = useFormStore((state) => state.payablePaymentMethod)
@@ -41,6 +43,8 @@ function RouteComponent() {
   const handleSubmit = async () => {
     if (isSubmittingRef.current) return
     if (!date || !payableVendorName || !payableLocation || !payablePaymentMethod || !payableAmount) return
+    if (cashAccount && (cashAccount.site !== payableLocation || !['safe', 'till'].includes(payablePaymentMethod) ||
+      payableImages.length > 1)) return
 
     isSubmittingRef.current = true
     setIsSubmitting(true)
@@ -51,6 +55,7 @@ function RouteComponent() {
     // rather than done here, keeping this step entirely local.
     const payload = {
       vendorName: payableVendorName,
+      ...(cashAccount && { cashAccountId: cashAccount.id }),
       location: payableLocation,
       notes: payableNotes,
       paymentMethod: payablePaymentMethod,
@@ -159,7 +164,7 @@ function RouteComponent() {
         </Link>
         <Button
           onClick={handleSubmit}
-          disabled={isSubmitting}
+          disabled={isSubmitting || (!!cashAccount && payableImages.length > 1)}
           className="min-w-[100px]"
         >
           {isSubmitting ? (

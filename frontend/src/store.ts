@@ -61,6 +61,8 @@ type FormStore = {
     // Payable form individual variables
     payableVendorName: string;
     setPayableVendorName: (vendorName: string) => void;
+    payableCashAccount: { id: string; name: string; site: string } | null;
+    setPayableCashAccount: (account: { id: string; name: string; site: string } | null) => void;
 
     payableLocation: string;
     setPayableLocation: (location: string) => void;
@@ -192,6 +194,8 @@ export const useFormStore = create<FormStore>((set) => ({
     // Payable form implementation with individual variables
     payableVendorName: '',
     setPayableVendorName: (payableVendorName) => set({ payableVendorName }),
+    payableCashAccount: null,
+    setPayableCashAccount: (payableCashAccount) => set({ payableCashAccount }),
 
     date: new Date(),
     setDate: ((date) => set({ date })),
@@ -213,6 +217,7 @@ export const useFormStore = create<FormStore>((set) => ({
 
     resetPayableForm: () => set({
         payableVendorName: '',
+        payableCashAccount: null,
         payableLocation: '',
         payableNotes: '',
         payablePaymentMethod: '',

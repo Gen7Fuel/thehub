@@ -10,5 +10,6 @@
   "20261214_000001_create_cash_accounts.js",
   "20261214_000002_add_cash_account_column_physically_addable.js",
   "20261214_000003_rename_cash_account_column_manual_entry_enabled.js",
-  "20261214_000004_add_cash_account_manual_entry_flag.js"
+  "20261214_000004_add_cash_account_manual_entry_flag.js",
+  "20261215_000001_add_payable_cash_account_postings.js"
 ]

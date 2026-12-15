@@ -33,6 +33,9 @@ export const payablesApi = {
   async listVendorOptions<T>(location: string, options: RequestOptions): Promise<T> {
     return (await apiClient.get('/payables/vendor-options', { ...requestConfig(options), params: { location } })).data
   },
+  async listCashAccounts(site: string, options: RequestOptions): Promise<Array<{ id: string; name: string }>> {
+    return (await apiClient.get('/payables/cash-accounts', { ...requestConfig(options), params: { site } })).data
+  },
   async upsertVendorTag<T, R = unknown>(input: T, options: RequestOptions): Promise<R> {
     return (await apiClient.put('/payables/vendor-tags', input, requestConfig(options))).data
   },
