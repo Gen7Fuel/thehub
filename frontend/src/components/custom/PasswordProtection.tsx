@@ -33,9 +33,11 @@ export function PasswordProtection({
   const [otp, setOtp] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const validCode = /^\d{4}$/.test(otp);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!validCode || loading) return;
     setLoading(true);
     setError("");
     
@@ -75,7 +77,7 @@ export function PasswordProtection({
         <form onSubmit={handleSubmit} autoComplete="off">
           <div className="grid gap-4 py-4">
             <div className="flex justify-center">
-              <InputOTP maxLength={4} value={otp} onChange={setOtp}>
+              <InputOTP maxLength={4} pattern="[0-9]*" value={otp} onChange={setOtp}>
                 <InputOTPGroup>
                   <InputOTPHiddenSlot index={0} />
                   <InputOTPHiddenSlot index={1} />
@@ -90,7 +92,7 @@ export function PasswordProtection({
             <Button type="button" variant="outline" onClick={handleCancel} disabled={loading}>
               Cancel
             </Button>
-            <Button type="submit" disabled={loading || otp.length !== 4}>
+            <Button type="submit" disabled={loading || !validCode}>
               {loading ? "Verifying..." : "Submit"}
             </Button>
           </DialogFooter>

@@ -21,6 +21,7 @@ const payableSchema = new mongoose.Schema({
     trim: true,
     default: '' // Optional notes about the payable
   },
+  cashAccountId: String,
   paymentMethod: {
     type: String,
     required: true,

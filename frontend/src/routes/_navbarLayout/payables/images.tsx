@@ -23,13 +23,16 @@ function RouteComponent() {
   const [galleryIndex, setGalleryIndex] = useState<number | null>(null)
 
   // Get individual payable variables from store
-  const payableVendorName = useFormStore((state) => state.payableVendorName)
+  const vendorName = useFormStore(state => state.payableVendorName)
+  const cashAccount = useFormStore(state => state.payableCashAccount)
+  const payableVendorName = cashAccount ? `Cash Account: ${cashAccount.name}` : vendorName
   const payableLocation = useFormStore((state) => state.payableLocation)
   const payablePaymentMethod = useFormStore((state) => state.payablePaymentMethod)
   const date = useFormStore((state) => state.date)
   const payableAmount = useFormStore((state) => state.payableAmount)
   const payableImages = useFormStore((state) => state.payableImages)
   const setPayableImages = useFormStore((state) => state.setPayableImages)
+  const canAddImage = !cashAccount || payableImages.length === 0
 
   useEffect(() => {
     if (!date || !payableVendorName || !payableLocation || !payablePaymentMethod || !payableAmount) {
@@ -82,6 +85,7 @@ function RouteComponent() {
 
   // 3. New: Handler for Native Camera
   const handleCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!canAddImage) return
     const file = e.target.files?.[0]
     if (!file) return
 
@@ -103,11 +107,11 @@ function RouteComponent() {
   }
 
   const openCamera = () => {
-    fileInputRef.current?.click()
+    if (canAddImage) fileInputRef.current?.click()
   }
 
   const saveImage = () => {
-    if (currentCapture) {
+    if (currentCapture && canAddImage) {
       setPayableImages([...payableImages, currentCapture])
       setCurrentCapture('')
     }
@@ -265,10 +269,10 @@ function RouteComponent() {
           )}
 
           {/* Trigger button when no preview is active */}
-          {!currentCapture && (
+          {!currentCapture && canAddImage && (
             <Button onClick={openCamera} variant="outline" className="w-full h-32 flex flex-col gap-2">
               <Camera className="h-8 w-8 text-muted-foreground" />
-              <span>Tap to Add more Invoice Images</span>
+              <span>{cashAccount ? 'Tap to add proof photo' : 'Tap to Add more Invoice Images'}</span>
             </Button>
           )}
         </div>
@@ -299,6 +303,11 @@ function RouteComponent() {
       </div>
 
       <hr className="border-t border-dashed border-gray-300" />
+      {cashAccount && payableImages.length > 0 && (
+        <p className="text-sm text-muted-foreground">
+          {payableImages.length > 1 ? 'Remove extra images before continuing. Cash Account funding allows one proof photo.' : 'One proof photo attached. Remove it to take a different photo.'}
+        </p>
+      )}
 
       {/* Navigation Section */}
       <div className="flex justify-between">
@@ -309,6 +318,7 @@ function RouteComponent() {
         <Button
           variant="default"
           className="bg-blue-600 hover:bg-blue-700"
+          disabled={!!cashAccount && payableImages.length > 1}
           onClick={() => {
             if (payableImages.length === 0) {
               alert("At least one invoice image is required to proceed to review.");

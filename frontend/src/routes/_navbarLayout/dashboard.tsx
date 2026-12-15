@@ -2068,8 +2068,8 @@ function RouteComponent() {
                   className="text-2xl font-bold mb-4 pl-4"
                 >
                   {site !== "Jocko Point" && site !== "Sarnia"
-                    ? "Inventory & Audits (Temporarily Not Available)"
-                    : "Station Audits (Temporarily Not Available)"}
+                    ? "Inventory & Audits"
+                    : "Station Audits"}
                 </h2>
 
                 {/* Responsive grid: 1 col mobile, 2 col tablet, 3 col desktop */}

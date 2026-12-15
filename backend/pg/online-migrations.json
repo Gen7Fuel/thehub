@@ -6,5 +6,10 @@
   "20261207_000005_generate_fuel_pricing_grade_ids.js",
   "20261207_000006_track_previous_fuel_pricing_grade_ids.js",
   "20261208_000001_index_retail_prices_by_grade_id.js",
-  "20261210_000001_create_safesheet_ledger.js"
+  "20261210_000001_create_safesheet_ledger.js",
+  "20261214_000001_create_cash_accounts.js",
+  "20261214_000002_add_cash_account_column_physically_addable.js",
+  "20261214_000003_rename_cash_account_column_manual_entry_enabled.js",
+  "20261214_000004_add_cash_account_manual_entry_flag.js",
+  "20261215_000001_add_payable_cash_account_postings.js"
 ]

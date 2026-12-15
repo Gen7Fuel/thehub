@@ -536,7 +536,7 @@ export function LotteryComparisonTable({
               {isManitoba ? 'Credits (Total Online)' : 'Lotto Cancellations'}
               <InfoDialog
                 title={isManitoba ? 'Credits (Total Online)' : 'Lotto Cancellations'}
-                imageName="online_cancellations"
+                imageName={isManitoba ? 'online_cancellations' : 'cancellations'}
                 isManitoba={isManitoba}
               />
             </td>
@@ -647,7 +647,7 @@ export function LotteryComparisonTable({
               {isManitoba ? 'Redemptions (Total Online)' : 'On Demand (Online) Cash Payout'}
               <InfoDialog
                 title={isManitoba ? 'Redemptions (Total Online)' : 'On Demand Cash Payout'}
-                imageName="online_payouts"
+                imageName={isManitoba ? 'online_payouts' : 'online_cash_payout'}
                 isManitoba={isManitoba}
               />
             </td>
@@ -690,7 +690,7 @@ export function LotteryComparisonTable({
               {isManitoba ? 'Redemptions (Total Zing)' : 'Scratch and Win (S&W) Cash Payout'}
               <InfoDialog
                 title={isManitoba ? 'Redemptions (Total Zing)' : 'SNW Cash Payout'}
-                imageName="zing_payouts"
+                imageName={isManitoba ? 'zing_payouts' : 'scratch_cash_payout'}
                 isManitoba={isManitoba}
               />
             </td>

@@ -19,6 +19,9 @@ export const payablesService = {
   listVendorOptions<T>(location: string) {
     return payablesApi.listVendorOptions<T>(location, options('payables.form', 'read', 'payable-vendor', `Payable vendor suggestions loaded for ${location}`))
   },
+  listCashAccounts(site: string) {
+    return payablesApi.listCashAccounts(site, options('payables.form', 'read', 'cash-account', `Cash Account funding options loaded for ${site}`))
+  },
   create<T extends { vendorName?: string; amount?: number; date?: string }, R = unknown>(input: T, source = 'payables.form') {
     return payablesApi.create<T, R>(input, options(source, 'create', 'payable', `Payable for ${input.vendorName || 'unknown vendor'} created for ${amount(input.amount)}${input.date ? ` on ${input.date}` : ''}`))
   },

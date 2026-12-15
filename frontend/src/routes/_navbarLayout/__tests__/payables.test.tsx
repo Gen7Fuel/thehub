@@ -1,6 +1,7 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 // ─── Hoisted mutable state ─────────────────────────────────────────────────────
 
@@ -20,10 +21,13 @@ const {
   mockPayablesList,
   mockPayablesUpdate,
   mockPayablesListVendorOptions,
+  mockPayablesListCashAccounts,
 } = vi.hoisted(() => {
   const mockStore = {
     payableVendorName: 'Shell Canada' as string,
     setPayableVendorName: vi.fn(),
+    payableCashAccount: null as { id: string; name: string; site: string } | null,
+    setPayableCashAccount: vi.fn(),
     payableLocation: 'Rankin' as string,
     setPayableLocation: vi.fn(),
     payableNotes: '' as string,
@@ -66,6 +70,7 @@ const {
     mockPayablesList: vi.fn(),
     mockPayablesUpdate: vi.fn().mockResolvedValue({}),
     mockPayablesListVendorOptions: vi.fn().mockResolvedValue([]),
+    mockPayablesListCashAccounts: vi.fn().mockResolvedValue([]),
   }
 })
 
@@ -95,6 +100,7 @@ vi.mock('@/api/payables/payables.service', () => ({
     list: mockPayablesList,
     update: mockPayablesUpdate,
     listVendorOptions: mockPayablesListVendorOptions,
+    listCashAccounts: mockPayablesListCashAccounts,
   },
 }))
 
@@ -204,15 +210,20 @@ import { Route as ReviewRoute } from '../payables/review'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const renderWithSuspense = (ui: React.ReactElement) =>
-  render(ui, {
+const renderWithSuspense = (ui: React.ReactElement) => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(ui, {
     wrapper: ({ children }: { children: React.ReactNode }) => (
-      <React.Suspense fallback={null}>{children}</React.Suspense>
+      <QueryClientProvider client={queryClient}>
+        <React.Suspense fallback={null}>{children}</React.Suspense>
+      </QueryClientProvider>
     ),
   })
+}
 
 const resetStore = () => {
   mockStore.payableVendorName = 'Shell Canada'
+  mockStore.payableCashAccount = null
   mockStore.payableLocation = 'Rankin'
   mockStore.payableNotes = ''
   mockStore.payablePaymentMethod = 'safe'
@@ -240,6 +251,19 @@ describe('Payable Form — index.tsx', () => {
       expect(screen.getByPlaceholderText(/vendor name/i)).toBeInTheDocument(),
       { timeout: 5000 }
     )
+  })
+
+  it('locks the vendor and limits payment methods for Cash Account funding', async () => {
+    mockStore.payableCashAccount = { id: '7', name: 'Petty Cash', site: 'Rankin' }
+    mockPayablesListCashAccounts.mockResolvedValueOnce([{ id: '7', name: 'Petty Cash' }])
+    renderWithSuspense(<PayableForm />)
+    expect(await screen.findByRole('button', { name: 'Petty Cash' })).toHaveAttribute('aria-pressed', 'true')
+    const vendor = screen.getByPlaceholderText(/vendor name/i)
+    expect(vendor).toBeDisabled()
+    expect(vendor).toHaveValue('Cash Account: Petty Cash')
+    expect(screen.queryByText('Cheque')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Petty Cash' }))
+    expect(mockStore.setPayableCashAccount).toHaveBeenCalledWith(null)
   })
 
   it('renders the Amount input', async () => {

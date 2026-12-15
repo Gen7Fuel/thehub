@@ -166,6 +166,7 @@ import { useSite } from "@/context/SiteContext";
 import { getCachedVendorTags, saveCachedVendorTags, suggestVendorTags } from '@/lib/payableVendorTagsCache'
 import type { VendorTagOption } from '@/lib/payableVendorTagsCache'
 import { payablesService } from '@/api/payables/payables.service'
+import { useQuery } from '@tanstack/react-query'
 
 export const Route = createFileRoute('/_navbarLayout/payables/')({
   component: RouteComponent,
@@ -184,6 +185,14 @@ function RouteComponent() {
   const setDate = useFormStore((state) => state.setDate)
   const payableLocation = useFormStore((state) => state.payableLocation)
   const setPayableLocation = useFormStore((state) => state.setPayableLocation)
+  const funding = useFormStore(state => state.payableCashAccount)
+  const setFunding = useFormStore(state => state.setPayableCashAccount)
+  const selectedAccount = funding?.site === payableLocation ? funding : null
+  const cashAccounts = useQuery({
+    queryKey: ['payable-cash-accounts', payableLocation],
+    queryFn: () => payablesService.listCashAccounts(payableLocation),
+    enabled: Boolean(payableLocation),
+  })
   const payableNotes = useFormStore((state) => state.payableNotes)
   const setPayableNotes = useFormStore((state) => state.setPayableNotes)
   const payablePaymentMethod = useFormStore((state) => state.payablePaymentMethod)
@@ -199,6 +208,10 @@ function RouteComponent() {
     const site = selectedSite || user?.location
     if (site) setPayableLocation(site)
   }, [selectedSite, user?.location, setPayableLocation]);
+
+  useEffect(() => {
+    if (funding && funding.site !== payableLocation) setFunding(null)
+  }, [funding, payableLocation, setFunding])
 
   // Vendor-name autocomplete: tagged vendor names (shared with Desk's tagging).
   // Seeded from the offline cache, then refreshed. Free text is still allowed.
@@ -234,6 +247,7 @@ function RouteComponent() {
   )
 
   const handleCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (selectedAccount && payableImages.length) return
     const file = e.target.files?.[0]
     if (file) {
       const reader = new FileReader()
@@ -254,7 +268,9 @@ function RouteComponent() {
     { value: 'other', label: 'Other' }
   ]
 
-  const isFormValid = payableVendorName && payableLocation && payablePaymentMethod && payableAmount > 0
+  const isCashMethod = payablePaymentMethod === 'safe' || payablePaymentMethod === 'till'
+  const isFormValid = (selectedAccount || payableVendorName) && payableLocation &&
+    (selectedAccount ? isCashMethod : payablePaymentMethod) && payableAmount > 0
 
   return (
     <div className="min-w-[30%] mx-auto">
@@ -270,19 +286,48 @@ function RouteComponent() {
           onChange={handleCapture}
         />
 
-        {/* Vendor Information Section */}
+        {!!cashAccounts.data?.length && <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium">Cash Accounts:</span>
+            {cashAccounts.data.map(account => (
+              <Button key={account.id} type="button" size="sm"
+                variant={selectedAccount?.id === account.id ? 'default' : 'outline'}
+                aria-pressed={selectedAccount?.id === account.id}
+                onClick={() => {
+                  setShowVendorSuggestions(false)
+                  if (selectedAccount?.id === account.id) {
+                    setFunding(null)
+                  } else {
+                    setFunding({ ...account, site: payableLocation })
+                    if (!isCashMethod) setPayablePaymentMethod('')
+                  }
+                }}>
+                {account.name}
+              </Button>
+            ))}
+          </div>
+          <p className={selectedAccount ? 'text-sm text-red-700 dark:text-red-300' : 'text-sm text-amber-700 dark:text-amber-300'}>
+            {selectedAccount ? 'Click the selected Cash Account again to enter a regular vendor.' : 'Select a Cash Account to record cash coming in.'}
+          </p>
+          {selectedAccount && payableImages.length > 1 && (
+            <p role="alert" className="text-sm text-destructive">Open the attached images and remove extras before submitting. Cash Account funding allows one proof photo.</p>
+          )}
+        </div>}
+        {cashAccounts.isError && <p role="status" className="text-sm text-destructive">Could not load Cash Accounts for this site.</p>}
+
         <div ref={vendorBoxRef} className="relative space-y-2">
           <h2 className="text-lg font-bold">Vendor Information</h2>
           <Input
             type="text"
             placeholder="Vendor Name"
-            value={payableVendorName}
+            value={selectedAccount ? `Cash Account: ${selectedAccount.name}` : payableVendorName}
+            disabled={!!selectedAccount}
             autoComplete="off"
             onChange={(e) => { setPayableVendorName(e.target.value); setShowVendorSuggestions(true) }}
             onFocus={() => setShowVendorSuggestions(true)}
             required
           />
-          {showVendorSuggestions && vendorSuggestions.length > 0 && (
+          {!selectedAccount && showVendorSuggestions && vendorSuggestions.length > 0 && (
             <ul className="absolute z-50 w-full bg-white border border-gray-200 rounded-md shadow-md mt-1 max-h-48 overflow-y-auto">
               {vendorSuggestions.map((t) => (
                 <li
@@ -332,7 +377,7 @@ function RouteComponent() {
             <SelectContent>
               <SelectGroup>
                 <SelectLabel>Payment Methods</SelectLabel>
-                {paymentMethods.map((method) => (
+                {paymentMethods.filter(method => !selectedAccount || ['safe', 'till'].includes(method.value)).map((method) => (
                   <SelectItem key={method.value} value={method.value}>
                     {method.label}
                   </SelectItem>
