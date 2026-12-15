@@ -47,6 +47,14 @@ describe('Core-Mark template', () => {
     expect(build({ ...base, vin: '00045' }, book, vins)[0][0]).toBe('00045')
   })
 
+  it('uses the Core-Mark price-book SKU when no VIN is saved, ahead of the vendor VIN', () => {
+    const withSku: PriceBook = { [UPC]: { ...book[UPC], sku: ' 23185 ' } }
+    const vins = new Map<string, string | null>([[UPC, '00077']])
+    expect(build({ ...base, vin: '' }, withSku, vins)[0][0]).toBe('23185')
+    expect(build({ ...base, vin: '' }, withSku)[0][0]).toBe('23185')
+    expect(build({ ...base, vin: '00045' }, withSku, vins)[0][0]).toBe('00045')
+    expect(build({ ...base, vin: '' }, { [UPC]: { ...book[UPC], sku: '' } }, vins)[0][0]).toBe('00077')
+  })
   it('leaves the SKU blank when the VIN is unknown or conflicting, and keeps the row', () => {
     expect(build({ ...base, vin: '' })[0]).toEqual(['', UPC, 'EA', '36', '0'])
     expect(build({ ...base, vin: '' }, book, new Map([[UPC, null]]))[0]).toEqual(['', UPC, 'EA', '36', '0'])
