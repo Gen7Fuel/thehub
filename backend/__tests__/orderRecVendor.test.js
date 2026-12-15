@@ -53,6 +53,14 @@ describe('head-office vendor assignment (HTTP, isolated database dependencies)',
     }), { $set: { vendor: vendorId, filename: updated.filename } }, { new: true, runValidators: true })
     expect(emit).toHaveBeenCalledWith('orderUpdated', updated)
   })
+  it('saves vendor item numbers on the items when the vendor is assigned', async () => {
+    order.categories = [{ number: '100', items: [{ gtin: '123456789012', vin: '' }, { gtin: '00123456789029', vin: 'KEEP' }] }]
+    vendor.station_supplies = [{ upc: '123456789012', vin: 'S-1' }]
+    expect((await assign()).status).toBe(200)
+    expect(updateOrder.mock.calls[0][1].$set).toEqual({
+      vendor: vendorId, filename: updated.filename, 'categories.0.items.0.vin': 'S-1',
+    })
+  })
   it('denies store scanner users even if they claim the workflow header', async () => {
     currentUser = { ...officeUser(), role: { permissionsArray: [{ permId: 42, value: true }, { permId: 43, value: true }] } }
     expect((await assign()).status).toBe(403)
