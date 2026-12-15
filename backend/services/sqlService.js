@@ -950,6 +950,61 @@ async function getScanItemMetrics(stationSk, upc) {
 }
 
 /**
+ * Resolve ordered GTINs to VINs in a single station and vendor catalog.
+ * Different VINs for the same GTIN are ambiguous, even if they came from different barcode columns.
+ */
+async function getOrderRecExportVins(stationSk, vendorName, gtins) {
+  if (!stationSk || !vendorName?.trim() || !gtins.length) return {};
+
+  const deadline = Date.now() + 6000;
+  const pool = await getPool(1);
+  const requested = new Set(gtins);
+  const matches = new Map();
+  const batchSize = 500;
+  for (let offset = 0; offset < gtins.length; offset += batchSize) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('Order rec VIN lookup timed out.');
+    const request = pool.request();
+    request.input('stationSk', sql.VarChar, String(stationSk));
+    request.input('vendorName', sql.NVarChar, vendorName.trim());
+    const params = gtins.slice(offset, offset + batchSize).map((gtin, index) => {
+      request.input(`gtin${index}`, sql.VarChar(14), gtin);
+      return `@gtin${index}`;
+    });
+    const timeout = setTimeout(() => request.cancel(), remaining);
+    let result;
+    try {
+      result = await request.query(`
+      SELECT normalized.gtin, CONVERT(nvarchar(max), mi.[VIN]) AS vin
+      FROM [CSO].[Master_Item] mi
+      CROSS APPLY (VALUES (CONVERT(nvarchar(max), mi.[UPC])),
+        (CONVERT(nvarchar(max), mi.[UPC-A (12 digits)])), (CONVERT(nvarchar(max), mi.[SKU])),
+        (CONVERT(nvarchar(max), mi.[Upca])), (CONVERT(nvarchar(max), mi.[Upce]))) AS barcode(raw)
+      CROSS APPLY (VALUES (
+        REPLACE(REPLACE(REPLACE(REPLACE(barcode.raw, N' ', N''), N'-', N''), NCHAR(9), N''), NCHAR(160), N'')
+      )) AS cleaned(digits)
+      CROSS APPLY (VALUES (RIGHT(REPLICATE('0', 14) + cleaned.digits, 14))) AS normalized(gtin)
+      WHERE mi.[Station_SK] = @stationSk
+        AND LOWER(LTRIM(RTRIM(mi.[Vendor]))) = LOWER(@vendorName)
+        AND LEN(cleaned.digits) BETWEEN 6 AND 14 AND cleaned.digits NOT LIKE '%[^0-9]%'
+        AND normalized.gtin IN (${params.join(', ')})
+        AND mi.[VIN] IS NOT NULL;
+      `);
+    } finally {
+      clearTimeout(timeout);
+    }
+    for (const { gtin, vin } of result.recordset) {
+      const value = vin?.trim();
+      if (!requested.has(gtin) || !value) continue;
+      const existing = matches.get(gtin);
+      matches.set(gtin, existing === undefined || existing === value ? value : null);
+    }
+  }
+
+  return Object.fromEntries([...matches].filter(([, vin]) => vin !== null));
+}
+
+/**
  * Batch-fetches UOM and MOQ data from the CoreMark price book view for a list
  * of 14-digit UPCs, keyed by UPC for O(1) lookup.
  * @param {string[]} upcs - 14-digit UPC strings
@@ -2331,6 +2386,7 @@ module.exports = {
   getLatestCsoVendorsList,
   getCoreMarkPriceBookByUPCs,
   getScanItemMetrics,
+  getOrderRecExportVins,
   getFuelSalesRollupReportRange,
   getFuelSalesTransactions25June
 };

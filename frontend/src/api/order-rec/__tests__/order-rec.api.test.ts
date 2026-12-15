@@ -45,6 +45,17 @@ describe('Order Rec and Vendor API contracts', () => {
     }))
   })
 
+  it('looks up export VINs using the order ID and detail permission', async () => {
+    await orderRecService.exportVins('order-1')
+    expect(mocks.get).toHaveBeenCalledWith('/order-rec/order-1/export-vins', expect.objectContaining({
+      timeout: 8_000,
+      headers: expect.objectContaining({
+        'X-Required-Permission': 'orderRec.id',
+        'X-Action-Source': 'order-rec.detail',
+      }),
+    }))
+  })
+
   it('prevents active module code from reintroducing direct backend calls', () => {
     const testDir = path.dirname(fileURLToPath(import.meta.url))
     const src = path.resolve(testDir, '../../..')
