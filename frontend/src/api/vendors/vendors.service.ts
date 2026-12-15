@@ -10,7 +10,12 @@ export const vendorsService = {
   list<T = unknown[]>(source = 'vendor.list', query?: { location?: string; category?: string }, message?: string, permission = 'vendor') {
     return vendorsApi.list<T>(ctx(source, 'read', message || `Vendors viewed${query?.location ? ` for ${query.location}` : ''}`, permission), query)
   },
-  get<T>(id: string, source = 'order-rec.detail') { return vendorsApi.get<T>(id, ctx(source, 'read', 'Vendor details loaded for Order Rec', source.startsWith('order-rec') ? 'orderRec.id' : 'vendor')) },
+  get<T>(id: string, source = 'order-rec.detail', signal?: AbortSignal) {
+    return vendorsApi.get<T>(id, {
+      ...ctx(source, 'read', 'Vendor details loaded for Order Rec', source.startsWith('order-rec') ? 'orderRec.id' : 'vendor'),
+      signal,
+    })
+  },
   getByName<T>(id: string) { return vendorsApi.getByName<T>(id, ctx('vendor.edit', 'read', 'Vendor and site configuration opened for editing')) },
   create<T extends { name?: string; sites?: Array<{ site: string }> }, R = unknown>(input: T) {
     const sites = input.sites?.map(s => s.site).join(', ') || 'unknown sites'

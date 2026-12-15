@@ -8,7 +8,7 @@ const ProductCategory = require('../models/ProductCategory');
 const Location = require('../models/Location');
 const Role = require('../models/Role');
 const User = require('../models/User');
-const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics } = require('../services/sqlService');
+const { getUPC_barcode, getCoreMarkPriceBookByUPCs, getScanItemMetrics, getOrderRecExportVins } = require('../services/sqlService');
 const { isOffPlanogram, loadPlanogramGtinSet } = require('../utils/planogram');
 const { calcSingleVendorLeadTime } = require('../utils/calcSingleVendorLeadTime');
 const { pushNotification } = require('../services/notificationService');
@@ -16,6 +16,7 @@ const { createOrderRecScanRouter } = require('./orderRecScanRoutes');
 const { getPg } = require('../config/pg');
 const { getPermissionMap } = require('../utils/permissionStore');
 const { createOrderRecVendorRouter } = require('./orderRecVendorRoutes');
+const { createOrderRecExportRouter } = require('./orderRecExportRoutes');
 const { ensureVendorAssigned } = require('../services/orderRecScanner');
 const { logChange } = require('../middleware/changeLogger');
 
@@ -23,6 +24,7 @@ const requestSource = (req, fallback) => req.headers['x-action-source'] || fallb
 
 router.use('/scan', createOrderRecScanRouter({ getPg, Location, Vendor, getPermissionMap, createOrderRec, getScanItemMetrics }));
 router.use(createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap }));
+router.use(createOrderRecExportRouter({ OrderRec, Vendor, Location, getPermissionMap, getOrderRecExportVins }));
 
 // Get all
 router.get('/', async (req, res) => {
