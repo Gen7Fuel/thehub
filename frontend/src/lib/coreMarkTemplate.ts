@@ -1,6 +1,7 @@
 // The Core-Mark order template: a tab-separated file saved with an .xls extension so Excel opens it directly.
 
-export interface PriceBookEntry { uom: string; caseMoq: number; eachMoq: number }
+// sku is Core-Mark's own item number for the barcode.
+export interface PriceBookEntry { sku?: string; uom: string; caseMoq: number; eachMoq: number }
 export type PriceBook = Record<string, PriceBookEntry>
 
 export interface TemplateItem {
@@ -34,7 +35,7 @@ export function templateCandidates<T extends TemplateItem>(categories: Array<{ i
 
 /**
  * One row per candidate. Quantity is in each (cases x units per case) with UOM EA, raised to the price book's
- * each minimum. SKU is the saved VIN, else the vendor's VIN for that barcode.
+ * each minimum. SKU is the saved VIN, else Core-Mark's SKU from the price book, else the vendor's VIN for that barcode.
  * A row with no usable pack size cannot be converted, so it keeps the older case-based quantity and UOM rather
  * than labelling a case count as EA.
  */
@@ -44,8 +45,8 @@ export function buildCoreMarkTemplate(
   vins: ReadonlyMap<string, string | null> = new Map(),
 ): string {
   const rows = candidates.map(({ item, upc }) => {
-    const sku = cleanText(item.vin) || cleanText(vins.get(upc) ?? '')
     const match = priceBook[upc]
+    const sku = cleanText(item.vin) || cleanText(match?.sku) || cleanText(vins.get(upc) ?? '')
     const cases = Number(item.casesToOrder) || 0
     const unitsPerCase = Number(item.unitInCase)
     const each = cases * unitsPerCase

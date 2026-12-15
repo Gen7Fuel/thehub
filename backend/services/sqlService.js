@@ -1019,7 +1019,7 @@ async function getCoreMarkPriceBookByUPCs(upcs = []) {
     upcs.forEach((upc, idx) => request.input(`p${idx}`, sql.VarChar, upc));
 
     const query = `
-      SELECT [UPC], [UOM], [Case MOQ] AS caseMoq, [Each MOQ] AS eachMoq
+      SELECT [UPC], [SKU] AS sku, [UOM], [Case MOQ] AS caseMoq, [Each MOQ] AS eachMoq
       FROM [CSO].[CoreMarkPriceBook]
       WHERE [UPC] IN (${params})
     `;
@@ -1030,6 +1030,7 @@ async function getCoreMarkPriceBookByUPCs(upcs = []) {
       const upc = String(row.UPC || '').trim();
       if (!upc) continue;
       data[upc] = {
+        sku: row.sku != null ? String(row.sku).trim() : '',
         uom: row.UOM != null ? String(row.UOM).trim() : '',
         caseMoq: row.caseMoq != null ? Number(row.caseMoq) : 0,
         eachMoq: row.eachMoq != null ? Number(row.eachMoq) : 0,
