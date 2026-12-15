@@ -23,7 +23,7 @@ const { logChange } = require('../middleware/changeLogger');
 const requestSource = (req, fallback) => req.headers['x-action-source'] || fallback;
 
 router.use('/scan', createOrderRecScanRouter({ getPg, Location, Vendor, getPermissionMap, createOrderRec, getScanItemMetrics }));
-router.use(createOrderRecVendorRouter({ OrderRec, Vendor, getPermissionMap }));
+router.use(createOrderRecVendorRouter({ OrderRec, Vendor, Location, getOrderRecExportVins, getPermissionMap }));
 router.use(createOrderRecExportRouter({ OrderRec, Vendor, Location, getPermissionMap, getOrderRecExportVins }));
 
 // Get all
