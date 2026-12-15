@@ -118,7 +118,11 @@ for file in hub-mongo.archive.gz desk-mongo.archive.gz; do
     test -s "$dir/$file"
     gzip -t "$dir/$file"
 done
-docker exec -i "$hub_pg" pg_restore --list < "$dir/hub-postgres.dump" | grep -q 'TABLE'
+# Read the whole listing before searching it. Piping into `grep -q` stops reading at the first match, and
+# under pipefail a pg_restore still writing a large listing then dies of SIGPIPE (exit 141) and fails a
+# healthy backup.
+pg_listing=$(docker exec -i "$hub_pg" pg_restore --list < "$dir/hub-postgres.dump")
+[[ "$pg_listing" == *TABLE* ]]
 test -s "$dir/hub-postgres-globals.sql"
 test "$(head -c 5 "$dir/hub-redis.rdb")" = REDIS
 test -f "$dir/hub-email-journal.jsonl"

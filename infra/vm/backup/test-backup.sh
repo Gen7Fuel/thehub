@@ -209,6 +209,18 @@ wait "$holder"
 expect "$code" 75 "overlap exit status"
 pass "an overlapping run exits 75 and does nothing"
 
+# --- 4b. a large database listing must not fail the verify step -------------------------------
+# `pg_restore --list` output larger than a pipe buffer used to kill a healthy run with SIGPIPE (exit 141)
+# when it was piped into `grep -q`. Production hit this intermittently, so run it a few times.
+docker exec "$pg" psql -U fixture -d hubsql -q -c 'create schema bulk' \
+    -c "do \$\$ begin for i in 1..2000 loop execute format('create table bulk.t%s(id int)', i); end loop; end \$\$"
+for attempt in 1 2 3; do
+    sleep 1
+    bash "$HERE/gen7-backup.sh" > "$work/bulk$attempt.log" 2>&1 || { cat "$work/bulk$attempt.log"; fail "run $attempt failed with a large database listing"; }
+done
+docker exec "$pg" psql -U fixture -d hubsql -q -c 'drop schema bulk cascade'
+pass "a database with thousands of tables still verifies and uploads (no SIGPIPE from the listing check)"
+
 # --- 5. restore ------------------------------------------------------------------------------
 sleep 1
 bash "$HERE/gen7-backup.sh" >/dev/null 2>&1 || fail "run before restore failed"
