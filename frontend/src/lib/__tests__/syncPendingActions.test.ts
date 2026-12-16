@@ -7,6 +7,7 @@ const {
   mockGetPendingActionEntries,
   mockDeletePendingAction,
   mockUpdatePendingAction,
+  mockGetPayableRequestId,
   mockSaveOrderRec,
   mockIsActuallyOnline,
   mockResolveLocationAndCreate,
@@ -17,6 +18,7 @@ const {
   mockGetPendingActionEntries: vi.fn(),
   mockDeletePendingAction: vi.fn().mockResolvedValue(undefined),
   mockUpdatePendingAction: vi.fn().mockResolvedValue(undefined),
+  mockGetPayableRequestId: vi.fn().mockResolvedValue('a1f76d55-c883-48b5-81ba-2a46dcb19c33'),
   mockSaveOrderRec: vi.fn().mockResolvedValue(undefined),
   mockIsActuallyOnline: vi.fn().mockResolvedValue(true),
   mockResolveLocationAndCreate: vi.fn().mockResolvedValue({ _id: 'payable-1' }),
@@ -38,6 +40,7 @@ vi.mock('@/lib/orderRecIndexedDB', () => ({
   getPendingActionEntries: mockGetPendingActionEntries,
   deletePendingAction: mockDeletePendingAction,
   updatePendingAction: mockUpdatePendingAction,
+  getPayableRequestId: mockGetPayableRequestId,
   saveOrderRec: mockSaveOrderRec,
 }))
 
@@ -161,9 +164,28 @@ describe('syncPendingActions — CREATE_PAYABLE (Payout module)', () => {
         vendorName: 'Shell Canada',
         location: 'Rankin',
         images: ['uploaded.jpg', 'uploaded.jpg'],
+        requestId: 'a1f76d55-c883-48b5-81ba-2a46dcb19c33',
       })
     )
     expect(mockDeletePendingAction).toHaveBeenCalledWith(1)
+  })
+
+  it('reuses the queued request ID after the first response is lost', async () => {
+    const requestId = 'dc32ed70-f3d8-430b-8896-e8585b53b03a'
+    const queued = payableAction({ images: [], payload: { ...payableAction().payload, requestId } })
+    mockGetPendingActionEntries.mockReset().mockResolvedValue([])
+    mockGetPendingActionEntries.mockResolvedValueOnce([{ key: 5, action: queued }])
+    mockResolveLocationAndCreate.mockRejectedValueOnce(new ApiError(Object.assign(new Error('Network error'), {
+      isAxiosErr: true,
+    })))
+
+    await syncPendingActions()
+    mockGetPendingActionEntries.mockResolvedValueOnce([{ key: 5, action: queued }])
+    await syncPendingActions()
+
+    expect(mockResolveLocationAndCreate.mock.calls.map(([input]) => input.requestId)).toEqual([requestId, requestId])
+    expect(mockGetPayableRequestId).not.toHaveBeenCalled()
+    expect(mockDeletePendingAction).toHaveBeenCalledTimes(1)
   })
 
   it('succeeds with no image uploads when the payable has no attachments', async () => {

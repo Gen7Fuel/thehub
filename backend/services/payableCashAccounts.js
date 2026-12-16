@@ -3,7 +3,8 @@ const { DateTime } = require('luxon');
 const Location = require('../models/Location');
 
 const entries = 'cash_account_entries';
-const cashMethods = ['safe', 'till'];
+const fundingSources = { safe: 'Safe', till: 'Till', bank: 'Bank' };
+const cashMethods = Object.keys(fundingSources);
 const invalid = message => Object.assign(new Error(message), { status: 400 });
 
 function hasPayableSiteAccess(user, location) {
@@ -40,7 +41,7 @@ async function syncPayableCashAccount(trx, payable, actorId, { location, account
 
   let replacement;
   if (!deleting) {
-    if (!cashMethods.includes(payable.paymentMethod)) throw invalid('Cash Account funding requires Safe or Till.');
+    if (!cashMethods.includes(payable.paymentMethod)) throw invalid('Cash Account funding requires Safe, Till, or Bank.');
     location ??= await Location.findById(payable.location).select('timezone').lean();
     const day = location?.timezone && DateTime.fromISO(payable.date, { zone: location.timezone });
     const cents = Math.round(payable.amount * 100);
@@ -59,7 +60,7 @@ async function syncPayableCashAccount(trx, payable, actorId, { location, account
       columnId = column.id;
     }
     const proof = proofs[0] ?? null;
-    const description = `Funding from ${payable.paymentMethod === 'safe' ? 'Safe' : 'Till'}`;
+    const description = `Funding from ${fundingSources[payable.paymentMethod]}`;
     if (original && original.posting_date === payable.date && Number(original.amount_cents) === cents &&
       original.description === description && original.proof_file_key === proof) return;
     replacement = {

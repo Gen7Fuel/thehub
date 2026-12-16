@@ -351,6 +351,7 @@ function RouteComponent() {
   const paymentMethodLabels = {
     safe: 'Safe',
     till: 'Till',
+    bank: 'Bank',
     cheque: 'Cheque',
     on_account: 'On Account',
     other: 'Other'

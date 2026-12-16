@@ -43,8 +43,9 @@ function RouteComponent() {
   const handleSubmit = async () => {
     if (isSubmittingRef.current) return
     if (!date || !payableVendorName || !payableLocation || !payablePaymentMethod || !payableAmount) return
-    if (cashAccount && (cashAccount.site !== payableLocation || !['safe', 'till'].includes(payablePaymentMethod) ||
+    if (cashAccount && (cashAccount.site !== payableLocation || !['safe', 'till', 'bank'].includes(payablePaymentMethod) ||
       payableImages.length > 1)) return
+    if (!cashAccount && payablePaymentMethod === 'bank') return
 
     isSubmittingRef.current = true
     setIsSubmitting(true)
@@ -94,6 +95,7 @@ function RouteComponent() {
   const paymentMethodLabels = {
     safe: 'Safe',
     till: 'Till',
+    bank: 'Bank',
     cheque: 'Cheque',
     on_account: 'On Account',
     other: 'Other'

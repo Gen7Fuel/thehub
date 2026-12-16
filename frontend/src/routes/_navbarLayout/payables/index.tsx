@@ -263,14 +263,16 @@ function RouteComponent() {
   const paymentMethods = [
     { value: 'safe', label: 'Safe' },
     { value: 'till', label: 'Till' },
+    { value: 'bank', label: 'Bank' },
     { value: 'cheque', label: 'Cheque' },
     { value: 'on_account', label: 'On Account' },
     { value: 'other', label: 'Other' }
   ]
 
-  const isCashMethod = payablePaymentMethod === 'safe' || payablePaymentMethod === 'till'
+  const fundingMethods = ['safe', 'till', 'bank']
+  const isCashMethod = fundingMethods.includes(payablePaymentMethod)
   const isFormValid = (selectedAccount || payableVendorName) && payableLocation &&
-    (selectedAccount ? isCashMethod : payablePaymentMethod) && payableAmount > 0
+    (selectedAccount ? isCashMethod : payablePaymentMethod && payablePaymentMethod !== 'bank') && payableAmount > 0
 
   return (
     <div className="min-w-[30%] mx-auto">
@@ -297,6 +299,7 @@ function RouteComponent() {
                   setShowVendorSuggestions(false)
                   if (selectedAccount?.id === account.id) {
                     setFunding(null)
+                    if (payablePaymentMethod === 'bank') setPayablePaymentMethod('')
                   } else {
                     setFunding({ ...account, site: payableLocation })
                     if (!isCashMethod) setPayablePaymentMethod('')
@@ -370,14 +373,14 @@ function RouteComponent() {
         {/* Payment Information Section */}
         <div className="space-y-2">
           <h2 className="text-lg font-bold">Payment Information</h2>
-          <Select value={payablePaymentMethod} onValueChange={setPayablePaymentMethod}>
+          <Select value={!selectedAccount && payablePaymentMethod === 'bank' ? '' : payablePaymentMethod} onValueChange={setPayablePaymentMethod}>
             <SelectTrigger className="w-full">
               <SelectValue placeholder="Select Payment Method" />
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
                 <SelectLabel>Payment Methods</SelectLabel>
-                {paymentMethods.filter(method => !selectedAccount || ['safe', 'till'].includes(method.value)).map((method) => (
+                {paymentMethods.filter(method => selectedAccount ? fundingMethods.includes(method.value) : method.value !== 'bank').map((method) => (
                   <SelectItem key={method.value} value={method.value}>
                     {method.label}
                   </SelectItem>

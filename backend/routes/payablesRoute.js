@@ -1,4 +1,5 @@
 const express = require('express');
+const { createHash } = require('node:crypto');
 const router = express.Router();
 const mongoose = require('mongoose');
 const { DateTime } = require('luxon');
@@ -12,7 +13,7 @@ const { getPermissionMap } = require('../utils/permissionStore');
 const { pushNotification } = require('../services/notificationService');
 const { getPg } = require('../config/pg');
 const { requirePermission } = require('../utils/requirePermission');
-const { insertSafePayable, postSafePayable, reversePayablePostings, syncPayablePosting } = require('../services/safesheetLedger');
+const { lockPayable, insertSafePayable, postSafePayable, reversePayablePostings, syncPayablePosting } = require('../services/safesheetLedger');
 const { cashMethods, fundingAccounts, hasPayableSiteAccess, payableProofs, syncPayableCashAccount } = require('../services/payableCashAccounts');
 const requirePayables = requirePermission('payables');
 
@@ -190,13 +191,20 @@ router.get('/:id', async (req, res) => {
 // POST create new payable
 router.post('/', (req, res, next) => req.body?.cashAccountId === undefined ? next() : requirePayables(req, res, next), async (req, res) => {
   try {
-    const { vendorName, location, notes, paymentMethod, amount, images, date, cashAccountId } = req.body;
+    const { vendorName, location, notes, paymentMethod, amount, images, date, cashAccountId, requestId } = req.body;
+    if (requestId !== undefined && (typeof requestId !== 'string' ||
+        !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(requestId))) {
+      return res.status(400).json({ error: 'Invalid payable request ID.' });
+    }
+    if (cashAccountId === undefined && String(paymentMethod).toLowerCase() === 'bank') {
+      return res.status(400).json({ error: 'Bank is only available for Cash Account funding.' });
+    }
     let fundingSite;
     if (cashAccountId !== undefined) {
       if (typeof cashAccountId !== 'string' || !/^[1-9]\d{0,18}$/.test(cashAccountId) ||
           BigInt(cashAccountId) > 9223372036854775807n || !cashMethods.includes(paymentMethod) ||
           !mongoose.isObjectIdOrHexString(location)) {
-        return res.status(400).json({ error: 'Select a valid Cash Account, site, and either Safe or Till.' });
+        return res.status(400).json({ error: 'Select a valid Cash Account, site, and Safe, Till, or Bank.' });
       }
       fundingSite = await Location.findById(location).select('stationName site timezone').lean();
       if (!fundingSite) return res.status(404).json({ error: 'Site not found.' });
@@ -219,7 +227,12 @@ router.post('/', (req, res, next) => req.body?.cashAccountId === undefined ? nex
       ? String(date).slice(0, 10)
       : new Date().toISOString().slice(0, 10);
 
+    // Reuse MongoDB's unique primary key for offline retries. Scope each
+    // request ID to the authenticated actor so it cannot identify another user's payable.
+    const payableId = requestId && createHash('sha256')
+      .update(`payable:${req.user._id}:${requestId.toLowerCase()}`).digest('hex').slice(0, 24);
     const payable = new Payable({
+      ...(payableId && { _id: payableId }),
       vendorName,
       cashAccountId,
       location,
@@ -230,8 +243,17 @@ router.post('/', (req, res, next) => req.body?.cashAccountId === undefined ? nex
       date: dateStr,
     });
 
+    let replayed = false;
     const savedPayable = fundingSite
       ? await getPg().transaction(async trx => {
+        if (payableId) {
+          await lockPayable(trx, payableId);
+          const existing = await Payable.findById(payableId);
+          if (existing) {
+            replayed = true;
+            return existing;
+          }
+        }
         const account = await fundingAccounts(trx, fundingSite._id).where('account.id', cashAccountId)
           .forUpdate().first('account.id', 'account.name');
         if (!account) throw Object.assign(new Error('Select an active Cash Account with one Cash In column for this site.'), { status: 400 });
@@ -240,10 +262,26 @@ router.post('/', (req, res, next) => req.body?.cashAccountId === undefined ? nex
         if (paymentMethod === 'safe') await insertSafePayable(trx, payable, fundingSite, req.user._id);
         return payable.save();
       })
-      : await payable.save();
+      : await payable.save().catch(async error => {
+        if (!payableId || error.code !== 11000) throw error;
+        const existing = await Payable.findById(payableId);
+        if (!existing) throw error;
+        replayed = true;
+        return existing;
+      });
 
     const populatedPayable = await Payable.findById(savedPayable._id)
       .populate('location', 'stationName csoCode timezone');
+    if (replayed) {
+      if (savedPayable.cashAccountId) {
+        await syncPayablePosting(savedPayable._id, req.user._id, {
+          paymentMethodProvided: true, syncCashAccount: syncPayableCashAccount,
+        });
+      } else if (savedPayable.paymentMethod === 'safe') {
+        await postSafePayable(populatedPayable, req.user._id);
+      }
+      return res.status(200).json(populatedPayable);
+    }
     
     // Mongo payout creation is paused after the PostgreSQL Safe Sheet cutover. Keep this block for rollback.
     // if (paymentMethod == 'safe') {
@@ -347,6 +385,9 @@ router.put('/:id', async (req, res) => {
 
     const before = await Payable.findById(req.params.id).lean();
     if (!before) return res.status(404).json({ error: 'Payable not found' });
+    if (!before.cashAccountId && String(paymentMethod).toLowerCase() === 'bank') {
+      return res.status(400).json({ error: 'Bank is only available for Cash Account funding.' });
+    }
 
     if (before.cashAccountId) {
       const linkedSite = await Location.findById(before.location).select('stationName site').lean();
@@ -356,7 +397,7 @@ router.put('/:id', async (req, res) => {
       }
       if ((paymentMethod !== undefined && !cashMethods.includes(paymentMethod)) ||
           (amount !== undefined && (!Number.isSafeInteger(Math.round(amount * 100)) || Math.round(amount * 100) <= 0))) {
-        return res.status(400).json({ error: 'Cash Account funding requires Safe or Till and a positive amount.' });
+        return res.status(400).json({ error: 'Cash Account funding requires Safe, Till, or Bank and a positive amount.' });
       }
       if (images !== undefined) {
         payableProofs(images);
