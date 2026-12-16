@@ -19,7 +19,7 @@ const actions = {
       description: 'Attempts 1 and 2 defer missing opening readings. Attempt 3 saves the available data.' },
   ]),
   'bulloch-shift-ingestion': operation('Check for recent Bulloch shift files across stores and import missing shifts into cash summaries.'),
-  [GVM_CARD_SYNC]: operation('Compare GVM fleet cards with Hub, apply card changes, and queue a review email when needed.'),
+  [GVM_CARD_SYNC]: operation('Sync fleet cards from GVM, remove Hub cards absent from the verified list, and queue a review email when needed.'),
   'item-book-sanitization': operation('Reconcile the Item Book with source inventory, including soft deletes and changes to future cycle counts.'),
   'hub-log-archive': operation('Archive eligible logs to Azure. Verified archive records are removed from live MongoDB.', [
     { name: 'type', label: 'Log collections', type: 'choice', required: true, choices: [

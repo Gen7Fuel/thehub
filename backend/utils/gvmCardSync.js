@@ -1,14 +1,14 @@
 /**
  * Rules for syncing GVM Unifi cards into the Hub `fleets` collection. Pure: no browser, database or network.
  *
- * - Cards match on the 16-digit card number. Nothing is ever deleted.
+ * - Cards match on the 16-digit card number.
  * - GVM "Not Active" turns an active Hub card inactive. GVM "Active" turns an inactive one active.
  *   A cancelled, lost or stolen Hub card is never changed; if GVM shows it Active it is listed for review.
  * - An existing card keeps its customer name, except the placeholder "Unassigned", which the GVM account replaces.
  *   Any other difference is listed for review.
  * - GVM "Full Name" fills the driver name only when Hub has none. Make/model, plate, notes and site are never touched.
  * - New GVM cards are created with the account as customer, the full name as driver and no site.
- * - Hub cards GVM does not list are left as they are and listed.
+ * - Hub cards absent from the verified GVM list are removed.
  */
 
 const CARD_NUMBER = /^\d{16}$/;
@@ -26,12 +26,34 @@ const PLACEHOLDER = 'unassigned';
 const CUT = /\s*(\.\.\.|…)$/;
 const isCut = (name) => CUT.test(name);
 
-/** Replaces each cut-off account name with the one full account name that starts the same way, if exactly one does. */
+const parcelServiceSuffixes = new Set(['0928', '0929', '0930', '0931', '0932', '0933']);
+
+function confirmedParcelServiceSuffix(card) {
+  const shown = clean(card.accountName);
+  const number = clean(card.cardNumber);
+  if (!CARD_NUMBER.test(number) || !isCut(shown) || shown.replace(CUT, '').toLowerCase() !== 'official parcel s') {
+    return null;
+  }
+  const suffix = number.slice(-4);
+  return parcelServiceSuffixes.has(suffix) ? suffix : null;
+}
+
+/** Resolves shortened GVM account names using the full names or a confirmed card-to-account match. */
 function resolveAccountNames(cards, accountNames) {
   const names = [...new Set(accountNames.map(clean).filter((name) => name && !isCut(name)))];
+  const parcelServiceCounts = new Map();
+  for (const card of cards) {
+    const suffix = confirmedParcelServiceSuffix(card);
+    if (suffix) parcelServiceCounts.set(suffix, (parcelServiceCounts.get(suffix) ?? 0) + 1);
+  }
   return cards.map((card) => {
     const shown = clean(card.accountName);
     if (!isCut(shown)) return card;
+    const confirmedSuffix = confirmedParcelServiceSuffix(card);
+    // The fleet owner confirmed the account for these six truncated entries.
+    if (confirmedSuffix) {
+      return parcelServiceCounts.get(confirmedSuffix) === 1 ? { ...card, accountName: 'Official Parcel Service - Sai' } : card;
+    }
     const start = shown.replace(CUT, '').toLowerCase();
     const matches = names.filter((name) => name.toLowerCase().startsWith(start));
     return matches.length === 1 ? { ...card, accountName: matches[0] } : card;
@@ -45,10 +67,22 @@ function normalizeStatus(value) {
   return null;
 }
 
+function getSnapshotNumbers({ cards, total }) {
+  if (!Array.isArray(cards) || !Number.isSafeInteger(total) || total <= 0 || cards.length !== total) {
+    throw new Error('SYNC_REFUSED: GVM did not return a complete non-empty card list. No fleet cards were changed.');
+  }
+  const numbers = new Set(cards.map((card) => clean(card?.cardNumber)));
+  if (numbers.size !== total || [...numbers].some((number) => !CARD_NUMBER.test(number))) {
+    throw new Error('SYNC_REFUSED: GVM returned duplicate or invalid card numbers. No fleet cards were changed.');
+  }
+  return numbers;
+}
+
 function planCardSync(gvmCards, hubCards) {
   const review = [];
   const creates = [];
   const updates = [];
+  const removals = [];
   const counts = new Map();
   for (const card of gvmCards) counts.set(clean(card.cardNumber), (counts.get(clean(card.cardNumber)) || 0) + 1);
   const hubByNumber = new Map(hubCards.map((card) => [clean(card.fleetCardNumber), card]));
@@ -98,8 +132,9 @@ function planCardSync(gvmCards, hubCards) {
 
   for (const hub of hubCards) {
     if (!seen.has(clean(hub.fleetCardNumber))) {
+      removals.push({ _id: hub._id, fleetCardNumber: hub.fleetCardNumber });
       review.push({ kind: 'not-in-gvm', card: lastFour(hub.fleetCardNumber), account: clean(hub.customerName),
-        detail: `in Hub (${hub.status || 'active'}) but not listed by GVM; left unchanged` });
+        detail: `in Hub (${hub.status || 'active'}) but not listed by GVM` });
     }
   }
 
@@ -109,13 +144,19 @@ function planCardSync(gvmCards, hubCards) {
   if (hubCards.length && matched < hubCards.length * MIN_SEEN_RATIO) {
     blockers.push(`only ${matched} of ${hubCards.length} Hub cards were found in GVM`);
   }
+  if (matched + creates.length !== gvmCards.length) {
+    blockers.push('not all GVM cards can be matched or created from the card list');
+  }
+  if (removals.some((card) => !card._id)) {
+    blockers.push('one or more Hub-only cards have no record ID');
+  }
   const deactivations = updates.filter((u) => u.field === 'status' && u.to === 'inactive').length;
   const active = hubCards.filter((card) => (card.status || 'active') === 'active').length;
   if (deactivations > Math.max(MASS_DEACTIVATION_FLOOR, active * MASS_DEACTIVATION_RATIO)) {
     blockers.push(`${deactivations} of ${active} active cards would be deactivated at once`);
   }
 
-  return { creates, updates, review, blockers, totals: { gvm: gvmCards.length, hub: hubCards.length, matched } };
+  return { creates, updates, removals, review, blockers, totals: { gvm: gvmCards.length, hub: hubCards.length, matched } };
 }
 
 /** Database operations for a plan. Each update only applies if the card still holds the value the plan was made from. */
@@ -141,4 +182,4 @@ function toBulkOperations(plan) {
   return [...inserts, ...changes];
 }
 
-module.exports = { planCardSync, toBulkOperations, normalizeStatus, resolveAccountNames };
+module.exports = { getSnapshotNumbers, planCardSync, toBulkOperations, normalizeStatus, resolveAccountNames };
