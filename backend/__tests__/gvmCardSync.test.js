@@ -5,7 +5,7 @@ import { hasFleetCardPermission } from '../utils/requireFleetCardPermission.js'
 
 const number = (n) => `777689000000${String(n).padStart(4, '0')}`
 const gvm = (n, over = {}) => ({ cardNumber: number(n), accountName: 'Acme Paving', fullName: 'Pat Driver', type: 'Single', status: 'Active', ...over })
-const hub = (n, over = {}) => ({ fleetCardNumber: number(n), customerName: 'Acme Paving', driverName: 'Existing Driver', status: 'active', ...over })
+const hub = (n, over = {}) => ({ _id: n, fleetCardNumber: number(n), customerName: 'Acme Paving', driverName: 'Existing Driver', status: 'active', ...over })
 const fillers = (from, count) => Array.from({ length: count }, (_, i) => [gvm(from + i), hub(from + i)])
 const reasons = (plan) => plan.review.map((r) => r.kind)
 
@@ -79,15 +79,43 @@ describe('planCardSync — names and new cards', () => {
     expect(reasons(plan).sort()).toEqual(['bad-number', 'duplicate-in-gvm', 'no-account'])
   })
 
-  it('never deletes: a Hub card missing from GVM is only listed, with the number masked', () => {
+  it('plans to remove a Hub card missing from GVM, masking the number in the review', () => {
     const plan = planCardSync([gvm(1)], [hub(1), hub(2)])
     expect(plan.updates).toEqual([])
+    expect(plan.removals).toEqual([{ _id: 2, fleetCardNumber: number(2) }])
     expect(plan.review).toEqual([expect.objectContaining({ kind: 'not-in-gvm', card: '…0002' })])
     expect(JSON.stringify(plan.review)).not.toContain(number(2))
   })
 })
 
 describe('cut-off account names', () => {
+  const parcelAccounts = ['Official Parcel Service - Sai', 'Official Parcel Service - Other']
+
+  it('resolves the six confirmed Parcel Service cards despite ambiguous account names', () => {
+    const cards = [928, 929, 930, 931, 932, 933].map((n, index) => gvm(n, {
+      accountName: index % 2 ? 'Official Parcel S\u2026' : 'Official Parcel S...',
+    }))
+    expect(resolveAccountNames(cards, parcelAccounts)).toEqual(
+      cards.map((card) => ({ ...card, accountName: 'Official Parcel Service - Sai' })),
+    )
+  })
+
+  it('does not use the confirmed assignment for unrelated rows, invalid numbers, or full GVM names', () => {
+    const cards = [
+      gvm(928, { accountName: 'Official Parcel Service - Different' }),
+      gvm(929, { accountName: 'Other Account...' }),
+      gvm(930, { accountName: 'Official Parcel S...', cardNumber: '930' }),
+      gvm(934, { accountName: 'Official Parcel S...' }),
+    ]
+    expect(resolveAccountNames(cards, parcelAccounts)).toEqual(cards)
+  })
+
+  it('leaves a confirmed prefix and suffix unresolved when it matches more than one source row', () => {
+    const accountName = 'Official Parcel S...'
+    const cards = [gvm(928, { accountName }), gvm(928, { accountName, cardNumber: `8${number(928).slice(1)}` })]
+    expect(resolveAccountNames(cards, ['Official Parcel Service - Sai'])).toEqual(cards)
+  })
+
   it('uses the full name only when exactly one account starts that way', () => {
     const cards = [gvm(1, { accountName: 'Alpine (North) Co...' }), gvm(2, { accountName: 'Notte Constructio…' }), gvm(3, { accountName: 'Unknown Bu...' })]
     const names = ['Alpine (North) Construction Inc.', 'Notte Construction Ltd', 'Notte Construction West', 'Other']
@@ -142,19 +170,112 @@ describe('toBulkOperations', () => {
 })
 
 describe('runGvmCardSync', () => {
-  const dependencies = (cards, hubCards, store = new Map()) => ({
-    readGvmCards: vi.fn(async () => ({ cards, total: cards.length, pages: 1 })),
-    Fleet: { find: vi.fn(() => ({ lean: async () => hubCards })), bulkWrite: vi.fn(async () => ({ upsertedCount: 1, modifiedCount: 1 })) },
-    emailQueue: { add: vi.fn() },
-    redis: { get: async (k) => store.get(k) ?? null, set: async (k, v) => store.set(k, v) },
-  })
+  const dependencies = (cards, hubCards, store = new Map()) => {
+    let storedCards = [...hubCards]
+    return {
+      readGvmCards: vi.fn(async () => ({ cards, total: cards.length, pages: 1 })),
+      Fleet: {
+        find: vi.fn(() => ({ lean: async () => storedCards })),
+        bulkWrite: vi.fn(async (operations) => {
+          let upsertedCount = 0, modifiedCount = 0, deletedCount = 0
+          for (const { updateOne, deleteOne } of operations) {
+            if (deleteOne) {
+              const { _id, fleetCardNumber } = deleteOne.filter
+              const previous = storedCards.length
+              storedCards = storedCards.filter((card) => card._id !== _id || card.fleetCardNumber !== fleetCardNumber)
+              deletedCount += previous - storedCards.length
+            } else if (updateOne.upsert) {
+              storedCards.push(updateOne.update.$setOnInsert)
+              upsertedCount++
+            } else {
+              modifiedCount++
+            }
+          }
+          return { upsertedCount, modifiedCount, deletedCount }
+        }),
+      },
+      emailQueue: { add: vi.fn() },
+      redis: { get: async (k) => store.get(k) ?? null, set: async (k, v) => store.set(k, v) },
+    }
+  }
 
   it('writes nothing and mails nothing on a dry run', async () => {
     const deps = dependencies([gvm(1, { status: 'Not Active' }), gvm(2)], [hub(1)])
     const result = await runGvmCardSync({ dryRun: true }, deps)
-    expect(result.planned).toEqual({ creates: 1, statusChanges: 1, driverNames: 0, customerNames: 0 })
+    expect(result.planned).toEqual({ creates: 1, statusChanges: 1, driverNames: 0, customerNames: 0, removals: 0 })
     expect(deps.Fleet.bulkWrite).not.toHaveBeenCalled()
     expect(deps.emailQueue.add).not.toHaveBeenCalled()
+  })
+
+  it('verifies planned removals in read-only mode without changing or exposing full card numbers', async () => {
+    const deps = dependencies([gvm(1)], [hub(1), hub(2)])
+    const result = await runGvmCardSync({ dryRun: true }, deps)
+    expect(result).toMatchObject({ planned: { removals: 1 }, removed: 0, removalVerified: true })
+    expect(deps.readGvmCards.mock.calls).toEqual([[{ readOnly: true }], [{ readOnly: true }]])
+    expect(JSON.stringify(result)).not.toContain(number(2))
+    expect(deps.Fleet.bulkWrite).not.toHaveBeenCalled()
+    expect(deps.emailQueue.add).not.toHaveBeenCalled()
+  })
+
+  it('verifies dry-run membership even when an unresolved account prevents writing', async () => {
+    const deps = dependencies([gvm(1), gvm(3, { accountName: 'Example…' })], [hub(1), hub(2)])
+    const result = await runGvmCardSync({ dryRun: true }, deps)
+    expect(result).toMatchObject({ planned: { removals: 1 }, removed: 0, removalVerified: true })
+    expect(result.blockers).toEqual(['not all GVM cards can be matched or created from the card list'])
+    expect(result.reviewItems).toContainEqual(expect.objectContaining({ kind: 'account-name-cut' }))
+    expect(deps.Fleet.bulkWrite).not.toHaveBeenCalled()
+    expect(deps.emailQueue.add).not.toHaveBeenCalled()
+  })
+
+  it('adds cards before removing only matching Hub record IDs after a second complete read', async () => {
+    const deps = dependencies([gvm(1), gvm(3)], [hub(1), hub(2)])
+    deps.readGvmCards.mockResolvedValueOnce({ cards: [gvm(3), gvm(1)], total: 2, pages: 1 })
+    const result = await runGvmCardSync({}, deps)
+    expect(deps.readGvmCards).toHaveBeenCalledTimes(2)
+    expect(deps.Fleet.bulkWrite.mock.calls[0][0][0].updateOne.upsert).toBe(true)
+    expect(deps.Fleet.bulkWrite.mock.calls[1][0]).toEqual([
+      { deleteOne: { filter: { _id: 2, fleetCardNumber: number(2) } } },
+    ])
+    expect(result).toMatchObject({ created: 1, removed: 1, removalVerified: true })
+  })
+
+  it.each([
+    { cards: [gvm(1), gvm(1)], total: 2 },
+    { cards: [gvm(1), gvm(2, { cardNumber: 'invalid' })], total: 2 },
+    { cards: [gvm(1)], total: 2 },
+    { cards: [gvm(1)] },
+    { cards: [], total: 0 },
+  ])('refuses an incomplete or invalid source snapshot', async (snapshot) => {
+    const deps = dependencies([gvm(1)], [hub(1)])
+    deps.readGvmCards.mockResolvedValue(snapshot)
+    await expect(runGvmCardSync({}, deps)).rejects.toThrow(/SYNC_REFUSED/)
+    expect(deps.Fleet.bulkWrite).not.toHaveBeenCalled()
+  })
+
+  it('refuses all changes when GVM membership differs on the second read', async () => {
+    const deps = dependencies([gvm(1), gvm(3)], [hub(1), hub(2)])
+    deps.readGvmCards.mockResolvedValueOnce({ cards: [gvm(1), gvm(4)], total: 2 })
+    await expect(runGvmCardSync({}, deps)).rejects.toThrow(/different card numbers/)
+    expect(deps.Fleet.bulkWrite).not.toHaveBeenCalled()
+  })
+
+  it('refuses all changes if a new GVM row cannot be created', async () => {
+    const deps = dependencies([gvm(1), gvm(3, { accountName: 'Incomplete...' })], [hub(1), hub(2)])
+    await expect(runGvmCardSync({}, deps)).rejects.toThrow(/not all GVM cards/)
+    expect(deps.Fleet.bulkWrite).not.toHaveBeenCalled()
+  })
+
+  it('never attempts removal if an addition or update fails', async () => {
+    const deps = dependencies([gvm(1), gvm(3)], [hub(1), hub(2)])
+    deps.Fleet.bulkWrite.mockRejectedValueOnce(new Error('synthetic write failure'))
+    await expect(runGvmCardSync({}, deps)).rejects.toThrow(/did not attempt any removals/)
+    expect(deps.Fleet.bulkWrite).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports failure if a conditional removal skipped a row and membership still differs', async () => {
+    const deps = dependencies([gvm(1)], [hub(1), hub(2)])
+    deps.Fleet.bulkWrite.mockResolvedValueOnce({ deletedCount: 0 })
+    await expect(runGvmCardSync({}, deps)).rejects.toThrow(/differ from the verified GVM list/)
   })
 
   it('applies the plan and stays silent when nothing needs review', async () => {
@@ -176,7 +297,7 @@ describe('runGvmCardSync', () => {
     await runGvmCardSync({}, same)
     expect(same.emailQueue.add).not.toHaveBeenCalled()
     const changed = dependencies([gvm(1)], [hub(1), hub(2), hub(3)], store)
-    changed.readGvmCards = async () => ({ cards: [gvm(1), gvm(2)], pages: 1 })
+    changed.readGvmCards = async () => ({ cards: [gvm(1), gvm(2)], total: 2, pages: 1 })
     await runGvmCardSync({}, changed)
     expect(changed.emailQueue.add).toHaveBeenCalledTimes(1)
   })

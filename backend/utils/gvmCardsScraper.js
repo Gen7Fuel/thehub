@@ -12,7 +12,7 @@ const { runAutoLogin, GVM_BASE_URL } = require("./gvmLoginScrapper");
 chromium.use(stealth);
 
 const GVM_CARDS_URL = `${GVM_BASE_URL}/cards`;
-const PAGE_SIZE = "200";
+const PAGE_SIZE = "500";
 const MAX_PAGES = 200;
 
 // "1-50 of 463"
@@ -62,23 +62,27 @@ async function readPager(page) {
   return parsePager(body);
 }
 
-async function waitForPager(page, predicate, what) {
+async function waitForPager(page, predicate, what, previousCardNumbers = new Set()) {
   const deadline = Date.now() + 30000;
   let seen = null;
   let counted = null;
+  let repeated = null;
   while (Date.now() < deadline) {
     seen = await readPager(page);
     if (seen && predicate(seen)) {
       // the caption can update a moment before the rows do
       const rows = await page.evaluate(extractRows);
       counted = rows.length;
-      if (rows.length === seen.end - seen.start + 1) return { pager: seen, rows };
+      repeated = rows.filter((row) => previousCardNumbers.has(row.cardNumber)).length;
+      if (rows.length === seen.end - seen.start + 1 && repeated === 0) {
+        return { pager: seen, rows };
+      }
     }
     await page.waitForTimeout(500);
   }
   const others = await page.evaluate(describeRows).catch(() => null);
   throw new Error(`DOM_ELEMENT_MISSING: timed out waiting for ${what} on the cards page. `
-    + `Caption: ${seen ? `${seen.start}-${seen.end} of ${seen.total}` : "none"}; card rows counted: ${counted ?? "not counted"}; `
+    + `Caption: ${seen ? `${seen.start}-${seen.end} of ${seen.total}` : "none"}; card rows counted: ${counted ?? "not counted"}; repeated: ${repeated ?? "not counted"}; `
     + `other rows: ${JSON.stringify(others)}`);
 }
 
@@ -97,17 +101,20 @@ async function selectPageSize(page, first) {
   return waitForPager(page, (p) => p.start === 1 && p.end === Math.min(Number(PAGE_SIZE), p.total), `${PAGE_SIZE} rows per page`);
 }
 
-async function collectAllPages(page) {
+async function collectAllPages(page, { keepPageSize = false } = {}) {
   let current = await waitForPager(page, (p) => p.start === 1, "the first page of cards");
-  try {
-    current = await selectPageSize(page, current);
-  } catch (error) {
-    // paging works at any size; a changed page-size control must not stop the read
-    console.warn("[GVM Cards] Could not select 200 rows per page; continuing with the default:", error.message.split("\n")[0]);
-    current = await waitForPager(page, (p) => p.start === 1, "the first page of cards");
+  if (!keepPageSize) {
+    try {
+      current = await selectPageSize(page, current);
+    } catch (error) {
+      // paging works at any size; a changed page-size control must not stop the read
+      console.warn(`[GVM Cards] Could not select ${PAGE_SIZE} rows per page; continuing with the default:`, error.message.split("\n")[0]);
+      current = await waitForPager(page, (p) => p.start === 1, "the first page of cards");
+    }
   }
 
   const cards = [...current.rows];
+  const cardNumbers = new Set(cards.map((row) => row.cardNumber));
   const total = current.pager.total;
   let pages = 1;
   while (current.pager.end < total) {
@@ -117,9 +124,10 @@ async function collectAllPages(page) {
     const previousEnd = current.pager.end;
     await next.scrollIntoViewIfNeeded?.();
     await next.click();
-    current = await waitForPager(page, (p) => p.start === previousEnd + 1, `the page after row ${previousEnd}`);
+    current = await waitForPager(page, (p) => p.start === previousEnd + 1, `the page after row ${previousEnd}`, cardNumbers);
     if (current.pager.total !== total) throw new Error("GVM_READ_INCOMPLETE: the card list changed while it was being read.");
     cards.push(...current.rows);
+    for (const row of current.rows) cardNumbers.add(row.cardNumber);
   }
 
   // never hand a partial list to the sync
@@ -212,7 +220,7 @@ async function readAccountNames(page, cards = []) {
   return [...names];
 }
 
-async function attemptRead() {
+async function attemptRead({ readOnly, keepPageSize }) {
   const sessionDoc = await GvmSession.findOne({ key: "production_session" });
   if (!sessionDoc || !sessionDoc.stateData) {
     throw new Error("AUTHENTICATION_EXPIRED: No GVM session found in the database.");
@@ -239,15 +247,23 @@ async function attemptRead() {
     if (page.url().includes("login") || page.url().replace(/\/$/, "") === GVM_BASE_URL || loginInputExists) {
       throw new Error("AUTHENTICATION_EXPIRED: Your GVM Unifi session has expired or been revoked. Redirected to login.");
     }
-    const result = await collectAllPages(page);
+    const currentUrl = new URL(page.url());
+    const cardsUrl = new URL(GVM_CARDS_URL);
+    if (currentUrl.origin !== cardsUrl.origin || currentUrl.pathname.replace(/\/$/, "") !== cardsUrl.pathname ||
+        currentUrl.search || currentUrl.hash) {
+      throw new Error("GVM_READ_INCOMPLETE: the browser did not open the default Cards page.");
+    }
+    const result = await collectAllPages(page, { keepPageSize });
     const accountNames = await readAccountNames(page, result.cards);
     result.accountNames = accountNames.length;
     result.cards = resolveAccountNames(result.cards, accountNames);
-    await GvmSession.findOneAndUpdate(
-      { key: "production_session" },
-      { stateData: await context.storageState(), updatedAt: new Date() },
-      { upsert: true },
-    );
+    if (!readOnly) {
+      await GvmSession.findOneAndUpdate(
+        { key: "production_session" },
+        { stateData: await context.storageState(), updatedAt: new Date() },
+        { upsert: true },
+      );
+    }
     return result;
   } finally {
     await browser.close();
@@ -255,15 +271,22 @@ async function attemptRead() {
 }
 
 /** Reads all cards, logging in again if needed. Throws rather than return an incomplete list. */
-async function readGvmCards() {
+async function readGvmCards({ readOnly = false } = {}) {
   const MAX_ATTEMPTS = 3;
+  let useDefaultPageSize = false;
   for (let attempt = 1; ; attempt++) {
     try {
-      return await attemptRead();
+      return await attemptRead({ readOnly, keepPageSize: useDefaultPageSize });
     } catch (error) {
       console.warn(`[GVM Cards] Attempt ${attempt}/${MAX_ATTEMPTS} failed: ${error.message.split("\n")[0]}`);
       if (attempt >= MAX_ATTEMPTS) throw error;
-      if (error.message.includes("AUTHENTICATION_EXPIRED")) await runAutoLogin(attempt);
+      if (error.message.includes("AUTHENTICATION_EXPIRED")) {
+        if (readOnly) throw error;
+        await runAutoLogin(attempt);
+      } else {
+        // Pagination may fail at one size and work with the other in a fresh context.
+        useDefaultPageSize = !useDefaultPageSize;
+      }
     }
   }
 }
