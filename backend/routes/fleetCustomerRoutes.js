@@ -2,15 +2,23 @@ const express = require('express');
 const router = express.Router();
 const FleetCustomer = require('../models/FleetCustomer');
 const bcrypt = require('bcryptjs');
+const { requireFleetCardPermission } = require('../utils/requireFleetCardPermission');
 
-// GET all fleet customers
-// RETIRED: Fleet customer administration UI was removed.
-if (false) router.get('/', async (req, res) => {
+// Fleet Customers in Desk uses this directory.
+router.get('/', requireFleetCardPermission, async (req, res) => {
   try {
-    const customers = await FleetCustomer.find({}).sort({ name: 1 });
-    res.json(customers);
-  } catch (error) {
-    res.status(500).json({ error: error.message });
+    const customers = await FleetCustomer.find({})
+      .select('_id name email username createdAt updatedAt')
+      .sort({ name: 1 })
+      .lean();
+
+    res.set('Cache-Control', 'private, no-store').json(customers.map(
+      ({ _id, name, email, username, createdAt, updatedAt }) => (
+        { _id, name, email, username, createdAt, updatedAt }
+      )
+    ));
+  } catch {
+    res.status(500).json({ message: 'Failed to load fleet customers' });
   }
 });
 
