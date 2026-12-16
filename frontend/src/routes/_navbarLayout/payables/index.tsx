@@ -370,7 +370,7 @@ function RouteComponent() {
           />
         </div>
 
-        {/* Payment Information Section */}
+        {/* Payment Information Section  */}
         <div className="space-y-2">
           <h2 className="text-lg font-bold">Payment Information</h2>
           <Select value={!selectedAccount && payablePaymentMethod === 'bank' ? '' : payablePaymentMethod} onValueChange={setPayablePaymentMethod}>
