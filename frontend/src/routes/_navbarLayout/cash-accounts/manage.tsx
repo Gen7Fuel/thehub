@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format, subDays } from 'date-fns'
-import { Image } from 'lucide-react'
+import { CashAccountProofButton } from '@/components/custom/CashAccountProofButton'
 import { cashAccountService, type BalanceEffect, type CashAccount, type CashAccountChange, type CashAccountInput } from '@/api/cash-accounts/cash-accounts.service'
 import { SitePicker } from '@/components/custom/sitePicker'
 import { Button } from '@/components/ui/button'
@@ -94,8 +94,9 @@ const changeTags = {
   reversed: { label: 'Reversed', className: 'border-border text-muted-foreground' },
 }
 
-function EntryDetails({ label, entry, before }: {
+function EntryDetails({ label, entry, before, comparison }: {
   label: string; entry: CashAccountChange['before']; before?: CashAccountChange['before']
+  comparison?: { before: string | null; after: string | null }
 }) {
   const proof = entry.proof_file_key || null
   const proofStatus = !before ? undefined
@@ -110,12 +111,8 @@ function EntryDetails({ label, entry, before }: {
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">Proof:</span>
         {proof ? (
-          <Button asChild size="icon" variant="outline" className="size-9 border-blue-300 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:border-blue-800 dark:text-blue-400 dark:hover:bg-blue-950 dark:hover:text-blue-300">
-            <a aria-label={`Open proof photo for ${label.toLowerCase()}`} title="Open proof photo"
-              target="_blank" rel="noreferrer" href={`/cdn/download/${encodeURIComponent(proof)}`}>
-              <Image aria-hidden="true" />
-            </a>
-          </Button>
+          <CashAccountProofButton file={proof} label={`Open proof photo for ${label.toLowerCase()}`}
+            className="size-9" comparison={comparison} />
         ) : <span className="text-muted-foreground">No proof attached</span>}
         {proofStatus && (
           <span className={`rounded-full border px-2 py-0.5 text-xs font-medium ${
@@ -158,21 +155,24 @@ function ChangeLogsDialog({ site, account, close }: { site: string; account: Cas
         {query.error && <p role="alert" className="text-destructive">{query.error.message}</p>}
         {query.data?.logs.length === 0 && <p className="text-sm text-muted-foreground">No changes recorded in this date range.</p>}
         <ul className="space-y-3">
-          {query.data?.logs.map(log => (
-            <li key={log.id} className="space-y-2 rounded-md border p-3">
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className={`rounded-full border px-2 py-0.5 font-medium ${changeTags[log.action].className}`}>{changeTags[log.action].label}</span>
-                <span className="font-medium">{log.column_name}</span>
-              </div>
-              <p className="break-words text-sm text-muted-foreground">
-                {log.recorded_by_name || log.recorded_by || 'Unknown user'} · <time dateTime={log.recorded_at}>{timestamp?.format(new Date(log.recorded_at))}</time>
-              </p>
-              <div className={log.after ? 'grid gap-2 sm:grid-cols-2' : ''}>
-                <EntryDetails label={log.after ? 'Before' : 'Original entry'} entry={log.before} />
-                {log.after && <EntryDetails label="After" entry={log.after} before={log.before} />}
-              </div>
-            </li>
-          ))}
+          {query.data?.logs.map(log => {
+            const comparison = log.after ? { before: log.before.proof_file_key, after: log.after.proof_file_key } : undefined
+            return (
+              <li key={log.id} className="space-y-2 rounded-md border p-3">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className={`rounded-full border px-2 py-0.5 font-medium ${changeTags[log.action].className}`}>{changeTags[log.action].label}</span>
+                  <span className="font-medium">{log.column_name}</span>
+                </div>
+                <p className="break-words text-sm text-muted-foreground">
+                  {log.recorded_by_name || log.recorded_by || 'Unknown user'} · <time dateTime={log.recorded_at}>{timestamp?.format(new Date(log.recorded_at))}</time>
+                </p>
+                <div className={log.after ? 'grid gap-2 sm:grid-cols-2' : ''}>
+                  <EntryDetails label={log.after ? 'Before' : 'Original entry'} entry={log.before} comparison={comparison} />
+                  {log.after && <EntryDetails label="After" entry={log.after} before={log.before} comparison={comparison} />}
+                </div>
+              </li>
+            )
+          })}
         </ul>
       </DialogContent>
     </Dialog>

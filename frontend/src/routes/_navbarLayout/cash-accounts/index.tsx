@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Camera, Image, Pencil, Trash2 } from 'lucide-react'
+import { Camera, Pencil, Trash2 } from 'lucide-react'
 import { createFileRoute, Link, Navigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { DateRange } from 'react-day-picker'
 import { cashAccountService, type CashAccount, type CashAccountColumn, type CashAccountEntry } from '@/api/cash-accounts/cash-accounts.service'
 import { SitePicker } from '@/components/custom/sitePicker'
+import { CashAccountProofButton } from '@/components/custom/CashAccountProofButton'
 import { DatePickerWithRange } from '@/components/custom/datePickerWithRange'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
@@ -121,11 +122,8 @@ function CashAccountsPage({ site, manage, authorized, canAdd, canEdit, canDelete
                     {canViewEntryOwner && <td className="p-3">{entry.recorded_by_name ?? '—'}</td>}
                     <td className="p-3">
                       <div className="grid min-h-11 w-max grid-cols-[repeat(3,2.75rem)] items-center gap-2">
-                        {entry.proof_file_key && <Button asChild size="icon" variant="outline" className="col-start-1 row-start-1 size-11 border-blue-300 text-blue-600 hover:bg-blue-50 hover:text-blue-700 dark:border-blue-800 dark:text-blue-400 dark:hover:bg-blue-950 dark:hover:text-blue-300">
-                          <a aria-label="View proof photo" title="View proof photo" target="_blank" rel="noreferrer" href={`/cdn/download/${encodeURIComponent(entry.proof_file_key)}`}>
-                            <Image aria-hidden="true" />
-                          </a>
-                        </Button>}
+                        {entry.proof_file_key && <CashAccountProofButton file={entry.proof_file_key}
+                          label="View proof photo" className="col-start-1 row-start-1 size-11" />}
                         {entry.is_manual_entry && account.is_active &&
                           account.columns.some(column => column.id === entry.account_column_id && column.is_active) && <>
                             {canEdit && (
