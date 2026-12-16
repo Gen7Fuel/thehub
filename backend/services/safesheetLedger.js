@@ -268,6 +268,6 @@ async function postDailyDeposit({ site, businessDate, findLegacyEntryId, actorId
 
 module.exports = {
   findSafesheetLocation, getDailySafeBalances, getBankDepositSlipKey,
-  nextPosting, reversePosting, insertSafePayable, postSafePayable, reversePayablePostings, syncPayablePosting,
+  nextPosting, reversePosting, lockPayable, insertSafePayable, postSafePayable, reversePayablePostings, syncPayablePosting,
   dailyCashCents, postDailyDeposit,
 };

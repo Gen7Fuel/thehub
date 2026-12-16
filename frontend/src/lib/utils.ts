@@ -4,7 +4,7 @@ import { jwtDecode } from "jwt-decode"
 import axios from "axios"
 import { cdnService } from "@/api/cdn/cdn.service"
 import { isApiError } from "@/api/core/errors"
-import { getPendingActionEntries, deletePendingAction, updatePendingAction, saveOrderRec } from "@/lib/orderRecIndexedDB"
+import { getPendingActionEntries, deletePendingAction, updatePendingAction, saveOrderRec, getPayableRequestId } from "@/lib/orderRecIndexedDB"
 import { isActuallyOnline } from "@/lib/network"
 // import { useAuth } from "@/context/AuthContext";
 
@@ -294,7 +294,7 @@ export function camelCaseToCapitalized(text: String) {
 // Replays a single queued action against the backend. Shared by
 // syncPendingActions()'s loop below — kept as its own function so the loop
 // body stays readable.
-async function syncOneAction(action: any): Promise<void> {
+async function syncOneAction(action: any, key: number): Promise<void> {
   if (action.type === "TOGGLE_ITEM") {
     const { orderRecService } = await import("@/api/order-rec/order-rec.service");
     await orderRecService.updateItem(action.orderId, action.catIdx, action.itemIdx, { completed: action.completed, isChanged: action.isChanged });
@@ -326,6 +326,8 @@ async function syncOneAction(action: any): Promise<void> {
   }
 
   else if (action.type === "CREATE_PAYABLE") {
+    const requestId = action.payload.requestId ?? await getPayableRequestId(key);
+    if (!requestId) return; // Another tab already removed this action.
     // Upload attachments (if any) sequentially, then resolve the station
     // name captured at queue time to the location ObjectId the backend
     // expects — both require the network, so both are deferred to here
@@ -341,6 +343,7 @@ async function syncOneAction(action: any): Promise<void> {
     const { payablesService } = await import("@/api/payables/payables.service");
     await payablesService.resolveLocationAndCreate({
       ...action.payload,
+      requestId,
       images: imageFilenames,
     });
     console.log("✅ Synced CREATE_PAYABLE for", action.payload?.vendorName);
@@ -412,8 +415,20 @@ export async function syncPendingActions() {
     return;
   }
   syncInFlight = true;
-
   try {
+    if (typeof navigator !== 'undefined' && navigator.locks) {
+      await navigator.locks.request('hub-offline-sync', { ifAvailable: true }, async lock => {
+        if (lock) await drainPendingActions();
+      });
+    } else {
+      await drainPendingActions();
+    }
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+async function drainPendingActions() {
     // Loops passes until a pass makes zero progress (nothing left to sync,
     // or everything remaining is a transient failure) — re-reading the
     // queue fresh every pass means anything queued concurrently (e.g. a
@@ -438,7 +453,7 @@ export async function syncPendingActions() {
         await updatePendingAction(key, { syncing: true });
 
         try {
-          await syncOneAction(action);
+          await syncOneAction(action, key);
           await deletePendingAction(key); // remove ONLY this entry
           madeProgress = true;
         } catch (err) {
@@ -465,9 +480,6 @@ export async function syncPendingActions() {
       // `online` event / 15s poll / triggerBackgroundSync() call retries.
       if (!madeProgress) break;
     }
-  } finally {
-    syncInFlight = false;
-  }
 
   console.log("✅ Pending sync pass done");
 }

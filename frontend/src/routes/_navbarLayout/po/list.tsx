@@ -8,8 +8,8 @@ import { LocationPicker } from '@/components/custom/locationPicker'
 import PurchaseOrderPDF from '@/components/custom/poForm'
 import { pdf } from '@react-pdf/renderer'
 import { Button } from '@/components/ui/button'
-import { Trash2, Camera, Loader2, Calendar, AlertTriangle, Search, X } from 'lucide-react'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
+import { Trash2, Camera, Loader2, Calendar, AlertTriangle, Search, X, Eye, ExternalLink } from 'lucide-react'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { getStartAndEndOfToday, uploadBase64Image } from '@/lib/utils'
 import { purchaseOrdersService } from '@/api/purchase-orders/purchase-orders.service'
@@ -18,6 +18,35 @@ import { useAuth } from "@/context/AuthContext";
 import { useSite } from "@/context/SiteContext";
 import { formatFleetCardNumber } from '@/lib/utils';
 import { getPendingActions, deletePendingAction } from '@/lib/orderRecIndexedDB';
+
+function ReceiptPreview({ receipt }: { receipt: string }) {
+  const src = `/cdn/download/${encodeURIComponent(receipt)}`
+
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button type="button" variant="outline" size="icon" aria-label="View Receipt" title="View Receipt">
+          <Eye className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[95dvh] overflow-y-auto sm:max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>Receipt Preview</DialogTitle>
+          <DialogDescription className="sr-only">View the attached purchase order receipt.</DialogDescription>
+        </DialogHeader>
+        <div className="h-[60dvh] overflow-hidden rounded-md bg-muted">
+          <img src={src} alt="Purchase order receipt" className="h-full w-full object-contain" />
+        </div>
+        <DialogFooter>
+          <Button asChild variant="outline">
+            <a href={src} target="_blank" rel="noreferrer"><ExternalLink aria-hidden="true" /> Open in New Tab</a>
+          </Button>
+          <DialogClose asChild><Button variant="secondary">Close</Button></DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
 
 export const Route = createFileRoute('/_navbarLayout/po/list')({
   component: RouteComponent,
@@ -350,7 +379,7 @@ function RouteComponent() {
     }
   }
 
-  const showActionsColumn = !!(access?.po?.pdf || access?.po?.changeDate || access?.po?.delete || purchaseOrders.some(o => o.requestReceipt) || pendingRows.length > 0 || syncingRows.length > 0 || failedRows.length > 0)
+  const showActionsColumn = !!(access?.po?.pdf || access?.po?.changeDate || access?.po?.delete || purchaseOrders.some(o => o.requestReceipt || o.receipt) || pendingRows.length > 0 || syncingRows.length > 0 || failedRows.length > 0)
 
   return (
     <div className="p-4 border border-dashed border-gray-300 rounded-md">
@@ -493,6 +522,7 @@ function RouteComponent() {
                       </span>
                     ) : (
                       <>
+                        {order.receipt && <ReceiptPreview receipt={order.receipt} />}
                         {order.requestReceipt && (
                           <Button
                             variant="outline"

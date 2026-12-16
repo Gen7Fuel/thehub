@@ -25,7 +25,7 @@ const payableSchema = new mongoose.Schema({
   paymentMethod: {
     type: String,
     required: true,
-    enum: ['safe', 'till', 'cheque', 'on_account', 'other'], // Allowed payment methods
+    enum: ['safe', 'till', 'bank', 'cheque', 'on_account', 'other'],
     lowercase: true // Store as lowercase
   },
   register: {

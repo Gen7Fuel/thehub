@@ -37,9 +37,27 @@ export const getOrderRecById = async (id: string) => {
 export const savePendingAction = async (action: any) => {
   const db = await getDB();
   const tx = db.transaction(PENDING_STORE, 'readwrite');
+  if (action.type === 'CREATE_PAYABLE') {
+    action = { ...action, payload: { ...action.payload, requestId: crypto.randomUUID() } };
+  }
   await tx.store.add(action);
   await tx.done;
 };
+
+// Assign a stable ID to payables queued before request IDs were introduced.
+// The read and write share a transaction so two tabs reuse the same ID.
+export async function getPayableRequestId(key: number): Promise<string | undefined> {
+  const db = await getDB();
+  const tx = db.transaction(PENDING_STORE, 'readwrite');
+  const action = await tx.store.get(key);
+  let requestId = action?.payload?.requestId;
+  if (action && !requestId) {
+    requestId = crypto.randomUUID();
+    await tx.store.put({ ...action, payload: { ...action.payload, requestId } }, key);
+  }
+  await tx.done;
+  return requestId;
+}
 
 // Enumerate pending actions together with their real IndexedDB keys, so a
 // single entry can be deleted/patched without disturbing the rest of the
