@@ -130,6 +130,7 @@ export default function Navbar() {
   const isSafesheetOld = matchRoute({ to: '/safesheet-old', fuzzy: true })
   const isCashRec = matchRoute({ to: '/cash-rec', fuzzy: true })
   const isFuelRec = matchRoute({ to: '/fuel-rec', fuzzy: true })
+  const isDocs = matchRoute({ to: '/docs', fuzzy: true })
 
   // Returns the header text based on the current route
   const headerText = () => {
@@ -152,6 +153,7 @@ export default function Navbar() {
     if (isCashAccounts) return 'Cash Accounts'
     if (isCashRec) return 'Cash Rec'
     if (isFuelRec) return 'Fuel Rec'
+    if (isDocs) return 'Doc Manager'
     return ''
   }
 

@@ -343,6 +343,12 @@ function App() {
             </Section>
           )}
 
+          {access?.docManager?.value === true && (
+            <Section title="Doc Manager" accentColor="border-t-blue-500" icon={<FileText className="w-5 h-5 text-blue-600" />}>
+              <NavButton to="/docs" label="Doc Manager" icon={FileText} theme="blue" />
+            </Section>
+          )}
+
         </div>
       </div>
     </div>
