@@ -2,21 +2,31 @@ import { describe, it, expect } from 'vitest'
 import { collectAllPages, parsePager, extractRows } from '../utils/gvmCardsScraper.js'
 
 // A stand-in for a Playwright page: a paged table with a size control and a "Next page" button.
-function fakePage(total, { size = 50, sizeControlWorks = true, stuck = false } = {}) {
-  const state = { size, start: 0, clicks: 0 }
-  const rows = () => Array.from({ length: Math.min(state.size, total - state.start) }, (_, i) => ({
-    cardNumber: String(7776890000000000n + BigInt(state.start + i)), accountName: 'A', fullName: 'B', type: 'Single', status: 'Active',
+function fakePage(total, { size = 50, sizeControlWorks = true, stuck = false, staleReads = 0 } = {}) {
+  const state = { size, start: 0, clicks: 0, previousStart: 0, staleRemaining: 0 }
+  const rows = (start = state.start) => Array.from({ length: Math.min(state.size, total - start) }, (_, i) => ({
+    cardNumber: String(7776890000000000n + BigInt(start + i)), accountName: 'A', fullName: 'B', type: 'Single', status: 'Active',
   }))
   const caption = () => `${state.start + 1}-${state.start + rows().length} of ${total}`
   const control = (action) => ({ first: () => control(action), filter: () => control(action), click: async () => action(), isDisabled: async () => state.start + state.size >= total })
   return {
     state,
-    evaluate: async () => rows(),
+    evaluate: async (evaluateInPage) => {
+      if (evaluateInPage !== extractRows) return []
+      if (state.staleRemaining <= 0) return rows()
+      state.staleRemaining -= 1
+      return rows(state.previousStart)
+    },
     waitForTimeout: async () => {},
     locator: (selector) => {
       if (selector === 'body') return { innerText: async () => `Cards ... 50 ${caption()}` }
-      if (selector.includes('Next page')) return control(() => { state.clicks += 1; if (!stuck) state.start += state.size })
-      if (selector.includes('list-item')) return control(() => { state.size = 200; state.start = 0 })
+      if (selector.includes('Next page')) return control(() => {
+        state.clicks += 1
+        state.previousStart = state.start
+        state.staleRemaining = staleReads
+        if (!stuck) state.start += state.size
+      })
+      if (selector.includes('list-item')) return control(() => { state.size = 500; state.start = 0 })
       return control(() => { if (!sizeControlWorks) throw new Error('control not found') })
     },
   }
@@ -31,11 +41,11 @@ describe('parsePager', () => {
 })
 
 describe('collectAllPages', () => {
-  it('selects 200 rows and follows Next page to the last card', async () => {
-    const page = fakePage(463)
+  it('selects 500 rows and follows Next page to the last card', async () => {
+    const page = fakePage(1063)
     const result = await collectAllPages(page)
-    expect(result).toMatchObject({ total: 463, pages: 3 })
-    expect(new Set(result.cards.map((c) => c.cardNumber)).size).toBe(463)
+    expect(result).toMatchObject({ total: 1063, pages: 3 })
+    expect(new Set(result.cards.map((c) => c.cardNumber)).size).toBe(1063)
     expect(page.state.clicks).toBe(2)
   })
 
@@ -43,6 +53,27 @@ describe('collectAllPages', () => {
     const result = await collectAllPages(fakePage(463, { sizeControlWorks: false }))
     expect(result).toMatchObject({ total: 463, pages: 10 })
     expect(result.cards).toHaveLength(463)
+  })
+
+  it('can verify membership using the default page size', async () => {
+    const result = await collectAllPages(fakePage(463), { keepPageSize: true })
+    expect(result).toMatchObject({ total: 463, pages: 10 })
+    expect(new Set(result.cards.map((card) => card.cardNumber)).size).toBe(463)
+  })
+
+  it('waits for the rows to change after a same-size page caption advances', async () => {
+    const result = await collectAllPages(fakePage(1063, { staleReads: 2 }))
+    expect(result).toMatchObject({ total: 1063, pages: 3 })
+    expect(new Set(result.cards.map((card) => card.cardNumber)).size).toBe(1063)
+  })
+
+  it('rejects a new caption over a full page of repeated cards', async () => {
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => (now += 5000)
+    try {
+      await expect(collectAllPages(fakePage(1063, { staleReads: 100 }))).rejects.toThrow(/repeated: 500/)
+    } finally { Date.now = realNow }
   })
 
   it('does not click Next when one page holds everything', async () => {
@@ -56,7 +87,7 @@ describe('collectAllPages', () => {
     let now = realNow()
     Date.now = () => (now += 5000)
     try {
-      await expect(collectAllPages(fakePage(463, { stuck: true }))).rejects.toThrow(/timed out/)
+      await expect(collectAllPages(fakePage(1063, { stuck: true }))).rejects.toThrow(/timed out/)
     } finally { Date.now = realNow }
   })
 })
@@ -93,7 +124,7 @@ describe('extractRows', () => {
     let now = realNow()
     Date.now = () => (now += 5000)
     try {
-      await expect(collectAllPages(fakePage(463, { stuck: true }))).rejects.toThrow(/Caption: 1-200 of 463/)
+      await expect(collectAllPages(fakePage(1063, { stuck: true }))).rejects.toThrow(/Caption: 1-500 of 1063/)
     } finally { Date.now = realNow }
   })
 })
