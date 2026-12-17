@@ -11,6 +11,37 @@ const { gvmQueue } = require("../queues/gvmQueue");
 const { CARD_SYNC_JOB } = require("../utils/gvmCardSyncJob");
 const { requireFleetCardPermission } = require("../utils/requireFleetCardPermission");
 const { GVM_CARD_SYNC } = require("../runtime/cronRegistry");
+const { createCardStatusService } = require("../utils/gvmCardStatusJob");
+
+const cardStatus = createCardStatusService(gvmQueue);
+
+function cardStatusHandler(handler, successCode) {
+  return async (req, res) => {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid fleet card ID' });
+    }
+    try {
+      const change = await handler(req);
+      return res.status(successCode).json({ change });
+    } catch (error) {
+      if ([400, 404, 409, 503].includes(error.status)) {
+        return res.status(error.status).json({ message: error.message, change: error.change });
+      }
+      console.error('[GVM Cards] Could not process a card status request');
+      return res.status(500).json({ message: 'Could not process the GVM status request' });
+    }
+  };
+}
+
+router.get('/:id/status', requireFleetCardPermission, cardStatusHandler(
+  (req) => cardStatus.get(req.params.id), 200
+));
+router.post('/:id/status', requireFleetCardPermission, cardStatusHandler(
+  (req) => cardStatus.request(req.params.id, req.body?.status, req.user._id ?? req.user.id), 202
+));
+router.post('/:id/status/verify', requireFleetCardPermission, cardStatusHandler(
+  (req) => cardStatus.verify(req.params.id), 202
+));
 
 router.post("/sync", requireFleetCardPermission, async (req, res) => {
   try {

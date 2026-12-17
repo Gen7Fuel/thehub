@@ -4,6 +4,7 @@ const { Queue } = require("bullmq");
 const connection = require("../utils/redisClient");
 const { postPricesToGvm } = require("../utils/gvmScrapper");
 const { CARD_SYNC_JOB } = require("../utils/gvmCardSyncJob");
+const { CARD_STATUS_JOB, runCardStatusJob, markCardStatusJobFailed } = require("../utils/gvmCardStatusJob");
 const { runGvmCardSync } = require("../utils/gvmCardSyncRunner");
 const { executeQueuedRun } = require('../runtime/cronRuns');
 const { GVM_CARD_SYNC } = require('../runtime/cronRegistry');
@@ -26,6 +27,13 @@ const gvmQueue = new Queue("gvmQueue", {
 const gvmWorker = createWorker(
   "gvmQueue",
   async (job) => {
+    if (job.name === CARD_STATUS_JOB) {
+      try {
+        return await runCardStatusJob(job.data);
+      } catch {
+        throw new Error('Could not record the GVM card status');
+      }
+    }
     // the card sync shares this queue so that only one GVM browser session runs at a time
     if (job.name === CARD_SYNC_JOB) {
       const sync = () => runGvmCardSync({ trigger: job.data.trigger });
@@ -57,6 +65,9 @@ const gvmWorker = createWorker(
 );
 
 gvmWorker?.on("failed", (job, err) => {
+  if (job?.name === CARD_STATUS_JOB) {
+    markCardStatusJobFailed(job.data).catch(() => console.error('[GVM Cards] Could not mark a stopped card status job'));
+  }
   console.error(`❌ [GVM Worker] Synchronization Job ${job?.id} failed with exception:`, err);
 });
 

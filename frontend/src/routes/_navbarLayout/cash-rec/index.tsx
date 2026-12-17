@@ -303,9 +303,10 @@ function RouteComponent() {
             const salesTax = num(totals.salesTax);
 
             const gblMonerisFuelSales = totalSales - itemSales - reportedCanadianCash - missedCpl - salesTax
-            const storeSales = itemSales
             const canadianCash = reportedCanadianCash
             const lotterySales = num(totals.onlineLottoTotal) + num(totals.instantLottTotal)
+            // item_sales includes lottery, which is reported on its own line (20440)
+            const storeSales = itemSales - lotterySales
             const lotteryPayouts = num(totals.lottoPayout)
             const totalDollarSales = gblMonerisFuelSales + canadianCash + kardpollSales + storeSales + lotterySales + lotteryPayouts + salesTax
 
