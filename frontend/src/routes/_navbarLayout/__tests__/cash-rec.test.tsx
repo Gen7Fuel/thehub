@@ -508,6 +508,25 @@ describe('Cash Rec Report — index.tsx', () => {
     )
   })
 
+  it('excludes lottery sales from Store Sales and counts them once in Total Dollar Sales', async () => {
+    const { data } = makeLoaderData()
+    data.cashSummary.totals = {
+      ...emptyTotals,
+      totalSales: 10000, item_sales: 2836.99, onlineLottoTotal: 300, instantLottTotal: 127,
+    } as typeof emptyTotals
+    mockUseLoaderData.mockReturnValue({ site: 'Rankin', date: '2026-03-15', data })
+    mockUseSearch.mockReturnValue({ site: 'Rankin', date: '2026-03-15' })
+    renderWithSuspense(<CashRecReport />)
+    await waitFor(
+      () => expect(screen.getByText('Store Sales (40200)')).toBeInTheDocument(),
+      { timeout: 5000 }
+    )
+    const valueOf = (label: string) => screen.getByText(label).nextElementSibling
+    expect(valueOf('Store Sales (40200)')).toHaveTextContent('$2,409.99')
+    expect(valueOf('Lottery Sales (20440)')).toHaveTextContent('$427.00')
+    expect(valueOf('Total Dollar Sales')).toHaveTextContent('$10,000.00')
+  })
+
   it('shows Bank Rec row in Deduction Summary', async () => {
     mockUseLoaderData.mockReturnValue(makeLoaderData({ bankRec: -12.50 }))
     mockUseSearch.mockReturnValue({ site: 'Rankin', date: '2026-03-15' })
