@@ -1,5 +1,20 @@
 const mongoose = require("mongoose");
 
+const gvmStatusChangeSchema = new mongoose.Schema({
+  requestId: String,
+  jobId: String,
+  runId: String,
+  cardHash: String,
+  requestedStatus: { type: String, enum: ['active', 'inactive'] },
+  requestedBy: String,
+  requestedAt: Date,
+  queuedAt: Date,
+  state: { type: String, enum: ['queued', 'running', 'verified', 'needs_verification', 'failed'] },
+  writeAttemptedAt: Date,
+  verifiedAt: Date,
+  observedStatus: { type: String, enum: ['active', 'inactive'] },
+  message: String,
+}, { _id: false });
 /**
  * Fleet Schema
  * Represents a fleet card and its associated driver and customer information.
@@ -18,6 +33,7 @@ const fleetSchema = new mongoose.Schema({
     enum: ['active', 'inactive', 'lost', 'stolen', 'cancelled'],
     default: 'active',
   },
+  gvmStatusChange: { type: gvmStatusChangeSchema, select: false },
   numberPlate: { type: String, default: '' },
   notes:       { type: String, default: '' },
   site:        { type: String, default: '' },
