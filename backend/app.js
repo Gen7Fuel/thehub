@@ -113,6 +113,8 @@ app.get('/api/health', (req, res) => {
 //   res.status(500).send('FORCED_FAILURE_FOR_TESTING');
 // });
 app.use("/api/sage", sageRoutes); // Publicly accessible
+// Server-to-server (Desk) — protected by DESK_SERVICE_KEY instead of user auth.
+app.use("/api/cso-customers", require("./routes/csoCustomerRoutes")());
 app.use("/api/auth", authRoutes);
 app.use("/api/locations", locationRoutes);
 app.use("/api/academy/admin", require("./routes/academy/adminRoutes"));
