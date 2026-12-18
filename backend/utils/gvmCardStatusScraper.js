@@ -121,4 +121,4 @@ async function setGvmCardStatus(cardNumber, desiredStatus, { beforeSave }) {
   return withGvmPage(cardNumber, page => setStatusOnPage(page, cardNumber, desiredStatus, beforeSave));
 }
 
-module.exports = { readGvmCardStatus, setGvmCardStatus, readStatusOnPage, setStatusOnPage, withGvmPage, openCardList, statusError };
+module.exports = { readGvmCardStatus, setGvmCardStatus, readStatusOnPage, setStatusOnPage };
