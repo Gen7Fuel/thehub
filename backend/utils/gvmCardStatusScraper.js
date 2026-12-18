@@ -77,8 +77,7 @@ async function setStatusOnPage(page, cardNumber, desiredStatus, beforeSave) {
 }
 
 async function withGvmPage(cardNumber, operation) {
-  // null: the caller is not working on a particular card (listing accounts)
-  if (cardNumber !== null && !/^\d{16}$/.test(cardNumber)) throw statusError('GVM_INVALID_CARD_NUMBER');
+  if (!/^\d{16}$/.test(cardNumber)) throw statusError('GVM_INVALID_CARD_NUMBER');
   const { chromium } = require('playwright');
   const GvmSession = require('../models/GvmSession');
   const executablePath = ['/usr/bin/chromium-browser', '/usr/bin/chromium'].find(existsSync);
@@ -122,4 +121,4 @@ async function setGvmCardStatus(cardNumber, desiredStatus, { beforeSave }) {
   return withGvmPage(cardNumber, page => setStatusOnPage(page, cardNumber, desiredStatus, beforeSave));
 }
 
-module.exports = { readGvmCardStatus, setGvmCardStatus, readStatusOnPage, setStatusOnPage, withGvmPage, openCardList, openCard, statusError };
+module.exports = { readGvmCardStatus, setGvmCardStatus, readStatusOnPage, setStatusOnPage };
