@@ -12,8 +12,37 @@ const { CARD_SYNC_JOB } = require("../utils/gvmCardSyncJob");
 const { requireFleetCardPermission } = require("../utils/requireFleetCardPermission");
 const { GVM_CARD_SYNC } = require("../runtime/cronRegistry");
 const { createCardStatusService } = require("../utils/gvmCardStatusJob");
+const { createCardCreateService } = require("../utils/gvmCardCreateJob");
 
 const cardStatus = createCardStatusService(gvmQueue);
+const cardCreate = createCardCreateService(gvmQueue);
+
+// Adds a card in GVM; the Hub card is created only after GVM shows it.
+//   POST /api/gvm-cards/create                    start (202), or follow the one already running
+//   GET  /api/gvm-cards/create/:requestId         its state
+//   POST /api/gvm-cards/create/:requestId/verify  re-check GVM for a request that needs it
+function cardCreateHandler(handler, successCode) {
+  return async (req, res) => {
+    try {
+      return res.status(successCode).json({ request: await handler(req) });
+    } catch (error) {
+      if ([400, 404, 409, 503].includes(error.status)) {
+        return res.status(error.status).json({ message: error.message, request: error.request });
+      }
+      console.error('[GVM Cards] Could not process a card creation request');
+      return res.status(500).json({ message: 'Could not process the GVM card creation request' });
+    }
+  };
+}
+router.post('/create', requireFleetCardPermission, cardCreateHandler(
+  (req) => cardCreate.request(req.body, req.user._id ?? req.user.id), 202
+));
+router.get('/create/:requestId', requireFleetCardPermission, cardCreateHandler(
+  (req) => cardCreate.get(req.params.requestId), 200
+));
+router.post('/create/:requestId/verify', requireFleetCardPermission, cardCreateHandler(
+  (req) => cardCreate.verify(req.params.requestId), 202
+));
 
 function cardStatusHandler(handler, successCode) {
   return async (req, res) => {
