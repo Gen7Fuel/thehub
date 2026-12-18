@@ -91,6 +91,9 @@ services:
       - GVM_SYNC_ENABLED=${GVM_SYNC_ENABLED:-false}
       - PETROSOFT_USERNAME=${PETROSOFT_USERNAME}
       - PETROSOFT_PASSWORD=${PETROSOFT_PASSWORD}
+      # Shared secret Desk's server sends to POST /api/cso-customers (see csoCustomerRoutes.js).
+      # The route answers 503 until this is set.
+      - DESK_SERVICE_KEY=${DESK_SERVICE_KEY:-}
       - PUSHOVER_API_TOKEN=${PUSHOVER_API_TOKEN}
     depends_on:
       - mongo
