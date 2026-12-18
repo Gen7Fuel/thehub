@@ -27,6 +27,8 @@ const schema = new Schema({
   documentId: { type: Schema.Types.ObjectId, ref: 'DocumentationDocument', required: true, immutable: true },
   parentSectionId: { type: Schema.Types.ObjectId, ref: 'DocumentationSection', default: null, immutable: true },
   sortOrder,
+  draftRestoreGeneration: { type: Number, default: 0 },
+  draftRestoreToken: { type: Schema.Types.ObjectId, select: false },
   applicablePageLink,
   permissionIds,
   permissionPaths,

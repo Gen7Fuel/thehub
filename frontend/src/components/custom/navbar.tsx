@@ -1,11 +1,14 @@
 import { Link, useLocation, useMatchRoute, useNavigate } from '@tanstack/react-router'
 import { Button } from '../ui/button'
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { isTokenExpired } from '../../lib/utils'
 import { getSocket } from "@/lib/websocket";
 import { triggerBackgroundSync } from "@/lib/utils"
 import { useAuth } from "@/context/AuthContext";
-import { HelpCircle, LogOut, Settings as SettingsIcon, LayoutDashboard, Home as HomeIcon, KeyRound, ExternalLink, Bell, Fuel } from 'lucide-react'
+import { BookOpen, HelpCircle, LogOut, Settings as SettingsIcon, LayoutDashboard, Home as HomeIcon, KeyRound, ExternalLink, Bell, Fuel } from 'lucide-react'
+import { useGuideIndex } from '@/components/docs/publishedGuideReader'
+import { DocumentationUpdateNotice } from '@/components/docs/DocumentationUpdateNotice'
+import { useOptionalSite } from '@/context/SiteContext'
 import { clearLocalDB } from "@/lib/orderRecIndexedDB";
 import { cn } from "@/lib/utils"
 import { NavbarMobileMenu, type MobileMenuItem, type MobileMenuState } from './navbarMobileMenu'
@@ -18,6 +21,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 
+
+const PublishedGuideDialog = lazy(() => import('@/components/docs/PublishedGuideDialog'))
 
 // Navbar component for the application
 export default function Navbar() {
@@ -32,6 +37,14 @@ export default function Navbar() {
   const [unreadCount, setUnreadCount] = useState(0);
   const { user, refreshAuth, clearSession } = useAuth();
   const userId = user?.id;
+  const location = useLocation();
+  const selectedSite = useOptionalSite()?.selectedSite || user?.location
+  const guideIndex = useGuideIndex(location.pathname, userId, selectedSite)
+  const documentationButton = useRef<HTMLButtonElement>(null)
+  const navbarRef = useRef<HTMLDivElement>(null)
+  const [openGuideKey, setOpenGuideKey] = useState('')
+  const hasGuide = guideIndex.guides.length > 0
+  const guideLabel = guideIndex.guides.some((guide) => guide.hasUpdates) ? 'Documentation · Recent changes' : 'Documentation'
 
   const [showFuelTicker, setShowFuelTicker] = useState<boolean>(() => {
     const savedState = localStorage.getItem('showFuelTicker');
@@ -236,6 +249,13 @@ export default function Navbar() {
       onSelect: () => setIsHelpOpen(true),
     },
     {
+      key: 'published-guide',
+      icon: BookOpen,
+      label: guideLabel,
+      show: hasGuide,
+      onSelect: () => setOpenGuideKey(guideIndex.key),
+    },
+    {
       key: 'dashboard',
       icon: LayoutDashboard,
       label: 'Dashboard',
@@ -395,7 +415,6 @@ export default function Navbar() {
   const DOCS_BASE_URL = "https://docs.gen7fuel.com/share";
 
   // 1. TanStack's hook (e.g., "/infonet-report")
-  const location = useLocation();
 
   // 2. Extract the module slug from the URL (e.g., "infonet-report")
   const module_slug = location.pathname.split('/').filter(Boolean)[0] || '';
@@ -458,7 +477,7 @@ export default function Navbar() {
     // MaintenanceBanner (z-40) siblings in _navbarLayout.tsx no matter what
     // z-index the panel itself gets. Raising the whole navbar while the menu
     // is visible is what lets the panel cover them, as it should.
-    <div className={cn(
+    <div ref={navbarRef} className={cn(
       "sticky top-0 left-0 w-full bg-white border-b border-dashed border-gray-300",
       mobileMenuState === 'closed' ? "z-10" : "z-50"
     )}>
@@ -543,6 +562,11 @@ export default function Navbar() {
           <Button variant="outline" size="icon" onClick={() => setIsHelpOpen(true)}>
             <HelpCircle className="h-5 w-5" />
           </Button>
+          {hasGuide && <Button ref={documentationButton} variant="outline" size="icon" className="relative" title={guideLabel}
+            aria-label={guideLabel} onClick={() => setOpenGuideKey(guideIndex.key)}>
+            <BookOpen className="h-5 w-5" />
+            {guideIndex.guides.some((guide) => guide.hasUpdates) && <span aria-hidden="true" className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-background" />}
+          </Button>}
           {/* Dashboard button, shown if user has access */}
           {/* {access.module_dashboard && ( //markpoint */}
           {access?.dashboard?.value && (
@@ -580,6 +604,17 @@ export default function Navbar() {
           unreadCount={access?.notification?.value ? unreadCount : 0}
         />
       </div>
+      {userId && guideIndex.key && <DocumentationUpdateNotice key={guideIndex.key} anchor={documentationButton} navbar={navbarRef}
+        userId={userId} pageUrl={guideIndex.context.url} guides={guideIndex.guides}
+        reading={openGuideKey === guideIndex.key}
+        paused={isHelpOpen || mobileMenuState !== 'closed' || Boolean(forceLogoutMessage)}
+        onRead={() => setOpenGuideKey(guideIndex.key)} />}
+      {hasGuide && openGuideKey && openGuideKey === guideIndex.key && (
+        <Suspense fallback={null}>
+          <PublishedGuideDialog key={openGuideKey} sessionKey={openGuideKey} guides={guideIndex.guides}
+            context={guideIndex.context} onClose={() => setOpenGuideKey('')} />
+        </Suspense>
+      )}
       {/* Help Modal */}
       <Dialog open={isHelpOpen} onOpenChange={setIsHelpOpen}>
         <DialogContent className="max-w-[95vw] md:max-w-5xl h-[90vh] flex flex-col p-0 overflow-hidden gap-0">

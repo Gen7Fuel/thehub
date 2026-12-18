@@ -7,7 +7,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { ManagedOrder, PageLinkInput } from './DocsControls'
+import { DraftBadge, ManagedOrder, PageLinkInput } from './DocsControls'
 import { VisibilityPicker, visibilityFields } from './VisibilityPicker'
 import { collectionPermission, documentPermission, documentVisibility, editablePageLink, listKey,
   useDocsPermissions, useDocsWrite, type Collection, type Document, type VisibilityMode, type VisibilityRestriction } from './documentation'
@@ -181,6 +181,7 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
                   {itemLabel(item)}
                   {item.archivedAt && <span className="block text-xs font-normal text-muted-foreground">Archived</span>}
                 </span>
+                {'hasDraft' in item && item.hasDraft && <DraftBadge />}
                 <ChevronRight className="size-3.5 shrink-0 opacity-0 group-aria-[current=true]:opacity-70" aria-hidden="true" />
               </button>
             </li>

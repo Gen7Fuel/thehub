@@ -13,6 +13,16 @@ const schema = new Schema({
   stationIds,
   audienceRestriction: { type: audienceSchema },
   publishedRevisionId: { type: Schema.Types.ObjectId, ref: 'DocumentationRevision', default: null },
+  draftRestoreGeneration: { type: Number, default: 0 },
+  pendingDraftRestore: {
+    type: new Schema({
+      revisionId: { type: Schema.Types.ObjectId, required: true },
+      token: { type: Schema.Types.ObjectId, required: true },
+      requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+      startedAt: { type: Date, required: true },
+    }, { _id: false }),
+    default: undefined,
+  },
   archivedAt: { type: Date, default: null },
 }, options);
 

@@ -30,7 +30,8 @@ function CollectionWorkspace() {
       {current ? <Outlet /> : (
         <DocsEmpty>{documentId && documents.isSuccess ? 'Document not found.' : 'Select a document to open its section outline.'}</DocsEmpty>
       )}
-      {preview && can(`${documentPermission}.preview`) && <DocumentPreview key={preview._id} title={preview.title}
+      {preview && can(`${documentPermission}.preview`) && <DocumentPreview key={preview._id}
+        archived={Boolean(collection?.archivedAt || preview.archivedAt)}
         path={sectionListPath(collectionId, preview._id)} onClose={() => setPreviewId('')} />}
     </>
   )

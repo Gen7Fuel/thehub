@@ -16,6 +16,9 @@ export const sectionPermission = `${documentPermission}.sections`
 export const documentVisibility = `${documentPermission}.edit.visibility`
 export const sectionVisibility = `${sectionPermission}.edit.visibility`
 export const sectionLink = `${sectionPermission}.edit.linkPage`
+export const documentPublish = `${documentPermission}.preview.publish`
+export const documentHistory = `${documentPermission}.preview.viewPreviousVersion`
+export const sectionHistory = `${sectionPermission}.preview.viewPreviousVersion`
 export const docsHeaders = (permission: string) => ({ 'X-Required-Permission': permission })
 
 type AccessNode = boolean | { [key: string]: AccessNode | undefined }
@@ -56,15 +59,21 @@ export function useDocsWrite(path: string) {
         headers: docsHeaders(permission ?? `${listPermission(path)}.${action}`),
       })).data
     },
-    onSuccess: async (_, { data }) => {
+    onSuccess: async (_, { data, id }) => {
       await cache.invalidateQueries({ queryKey: listKey(path), exact: true })
       if (data && ['visibilityMode', 'permissionIds', 'audienceRestriction'].some((key) => Object.hasOwn(data, key))) {
         await cache.invalidateQueries({ queryKey: ['docs', 'visibility-options'] })
       }
       if (path.endsWith('/sections')) {
         await cache.invalidateQueries({ queryKey: listKey(path.replace(/\/sections$/, '/preview')), exact: true })
+        await cache.invalidateQueries({ queryKey: listKey(path.replace(/\/[^/]+\/sections$/, '')), exact: true })
+        await cache.invalidateQueries({ queryKey: ['docs', 'section-versions'] })
       } else {
         await cache.invalidateQueries({ queryKey: ['docs', 'copy-sources'] })
+        if (path.endsWith('/documents') && id && !id.includes('/')) {
+          await cache.invalidateQueries({ queryKey: listKey(`${path}/${id}/preview`), exact: true })
+          await cache.invalidateQueries({ queryKey: ['docs', 'section-versions'] })
+        }
       }
     },
   })
@@ -80,9 +89,13 @@ export interface VisibilityRestriction {
 }
 export interface Document extends VisibilityRestriction {
   _id: string; title: string; archivedAt: string | null; applicablePageLink?: string | null; visibilityMode?: VisibilityMode
+  draftRestoreGeneration?: number
+  hasDraft?: boolean
 }
 export interface Section extends SectionDraft, VisibilityRestriction {
   _id: string; parentSectionId: string | null; archivedAt: string | null; applicablePageLink?: string | null
+  draftRestoreGeneration?: number
+  hasDraft?: boolean
 }
 export function editablePageLink(link?: string | null) {
   if (link?.startsWith('/') && !link.startsWith('//')) return `https://app.gen7fuel.com${link}`

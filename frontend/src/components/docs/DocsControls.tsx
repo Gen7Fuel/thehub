@@ -4,6 +4,14 @@ import { GripVertical } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import type { Collection, Document, OutlineSection } from './documentation'
 
+export function DraftBadge() {
+  return (
+    <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-medium text-amber-950">
+      Draft
+    </span>
+  )
+}
+
 export function PageLinkInput({ value, disabled, onChange }: {
   value: string
   disabled: boolean
@@ -108,6 +116,7 @@ function SortableOutlineRow({ item, parentId, selectedId, busy, canReorder, onSe
           onClick={() => onSelect(item._id)}>
           {item.number && <span className="shrink-0 text-muted-foreground">{item.number}</span>}
           <span className="min-w-0 break-words">{item.title}</span>
+          {item.number && item.hasDraft && <span className="ml-auto"><DraftBadge /></span>}
           {!item.number && <span className="ml-auto text-xs">Archived</span>}
         </button>
       </div>

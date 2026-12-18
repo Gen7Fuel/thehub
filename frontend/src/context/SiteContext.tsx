@@ -26,8 +26,10 @@ export const SiteProvider = ({ children }: { children: React.ReactNode }) => {
   )
 }
 
+export const useOptionalSite = () => useContext(SiteContext)
+
 export const useSite = () => {
-  const context = useContext(SiteContext)
+  const context = useOptionalSite()
   if (!context) throw new Error("useSite must be used within a SiteProvider")
   return context
 }

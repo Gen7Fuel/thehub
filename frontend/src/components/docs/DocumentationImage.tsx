@@ -23,7 +23,7 @@ function DocumentationImageView({ node, editor, updateAttributes, extension }: N
       return
     }
     apiClient.get<Blob>(imagePath, {
-      responseType: 'blob', signal: controller.signal, headers: docsHeaders(imagePermission),
+      responseType: 'blob', signal: controller.signal, headers: imagePermission ? docsHeaders(imagePermission) : undefined,
     }).then(({ data }) => {
       if (controller.signal.aborted) return
       objectUrl = URL.createObjectURL(data)

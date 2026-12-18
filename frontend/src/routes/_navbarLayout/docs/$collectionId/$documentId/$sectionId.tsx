@@ -2,15 +2,14 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { createFileRoute, useBlocker, useNavigate } from '@tanstack/react-router'
 import { Archive, ArchiveRestore, Link2, Plus, Shield } from 'lucide-react'
 import { toast } from 'sonner'
-import { apiClient } from '@/api/core/clients'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { PageLinkInput } from '@/components/docs/DocsControls'
+import { DraftBadge, PageLinkInput } from '@/components/docs/DocsControls'
 import { SectionPreview, type PreviewSection } from '@/components/docs/DocsPreview'
 import { CreateSectionDialog, useDocsDocument } from '@/components/docs/DocsSectionDialog'
 import { SectionEditor, type SectionDraft } from '@/components/docs/SectionEditor'
 import { VisibilityPicker, visibilityFields } from '@/components/docs/VisibilityPicker'
-import { docsHeaders, editablePageLink, inheritedStationIds, sectionLink, sectionPermission, sectionRoute, sectionVisibility,
+import { editablePageLink, inheritedStationIds, sectionLink, sectionPermission, sectionRoute, sectionVisibility,
   useDocsPermissions, useDocsWrite, type OutlineSection, type VisibilityRestriction } from '@/components/docs/documentation'
 
 export const Route = createFileRoute('/_navbarLayout/docs/$collectionId/$documentId/$sectionId')({ component: SectionPage })
@@ -45,9 +44,11 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
   const [saveButtonContainer, setSaveButtonContainer] = useState<HTMLDivElement | null>(null)
   const parent = outline.find((item) => item._id === section.parentSectionId)
   const canRestore = Boolean(section.archivedAt && !readOnly && !parent?.readOnly && can(`${sectionPermission}.archive`))
+  const draftGeneration = `${document.draftRestoreGeneration ?? 0}:${section.draftRestoreGeneration ?? 0}`
   useEffect(() => {
     if (!canEdit) setDirty(false)
   }, [canEdit])
+  useEffect(() => setDirty(false), [draftGeneration])
 
   useBlocker({
     shouldBlockFn: () => write.isPending || (dirty && !window.confirm('Discard unsaved section changes?')),
@@ -81,14 +82,8 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
     }
   }
 
-  async function previewSection(draft: SectionDraft) {
+  function previewSection(draft: SectionDraft) {
     if (!canPreview) return
-    try {
-      await apiClient.head(`${sectionsPath}/${section._id}/preview`, { headers: docsHeaders(previewPermission) })
-    } catch (cause) {
-      toast.error((cause as Error).message)
-      return
-    }
     const descendants = new Set([section._id])
     const previewSections: PreviewSection[] = [{
       ...draft, number: section.number, imageUploadPath: `${sectionsPath}/${section._id}/images`,
@@ -119,7 +114,10 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-5 py-3">
         <div className="min-w-0 flex-1 basis-44">
           <p className="truncate text-xs text-muted-foreground">{collection.name} / {document.title}</p>
-          <h2 className="truncate text-base font-semibold">{section.number ? `${section.number} ` : ''}{section.title}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="min-w-0 truncate text-base font-semibold">{section.number ? `${section.number} ` : ''}{section.title}</h2>
+            {section.hasDraft && <DraftBadge />}
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {canAdd && <Button type="button" size="sm" variant="ghost" disabled={write.isPending} onClick={() => setAdding(true)}>
@@ -147,7 +145,7 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <SectionEditor key={String(canEdit)} initial={section} number={section.number} busy={write.isPending}
+        <SectionEditor key={`${canEdit}:${draftGeneration}`} initial={section} number={section.number} busy={write.isPending}
           readOnly={!canEdit} readOnlyLabel={section.readOnly ? undefined : 'Read-only · section edit permission required'}
           imageUploadPath={`${sectionsPath}/${section._id}/images`} saveButtonContainer={saveButtonContainer}
           onDirty={setDirty} onPreview={canPreview ? (draft) => void previewSection(draft) : undefined} onSave={async (data) => {
@@ -162,7 +160,8 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
           }} />
       </div>
 
-      {preview && canPreview && <SectionPreview sections={preview} onClose={() => setPreview(null)} />}
+      {preview && canPreview && <SectionPreview sections={preview} path={`${sectionsPath}/${section._id}/preview`} archived={section.readOnly}
+        unsaved={dirty} onClose={() => setPreview(null)} />}
       {adding && canAdd && <CreateSectionDialog parent={section} busy={write.isPending} onClose={() => setAdding(false)} onCreate={async (data) => {
         if (dirty && !window.confirm('Discard unsaved section changes?')) return
         const result = await write.mutateAsync({ method: 'post', data })

@@ -5,6 +5,9 @@ const { isObjectIdOrHexString } = require('mongoose');
 const Collection = require('../models/documentation/DocumentationCollection');
 const Document = require('../models/documentation/DocumentationDocument');
 const Section = require('../models/documentation/DocumentationSection');
+const Revision = require('../models/documentation/DocumentationRevision');
+const RevisionSection = require('../models/documentation/DocumentationRevisionSection');
+const revisions = require('../services/documentationRevisions');
 const Role = require('../models/Role');
 const User = require('../models/User');
 const Location = require('../models/Location');
@@ -28,6 +31,11 @@ const sectionPermission = `${documentPermission}.sections`;
 const documentVisibility = `${documentPermission}.edit.visibility`;
 const sectionVisibility = `${sectionPermission}.edit.visibility`;
 const sectionLink = `${sectionPermission}.edit.linkPage`;
+const documentPreview = `${documents}/:documentId/preview`;
+const sectionPreview = `${sections}/:sectionId/preview`;
+const publishPermission = `${documentPermission}.preview.publish`;
+const documentHistoryPermission = `${documentPermission}.preview.viewPreviousVersion`;
+const sectionHistoryPermission = `${sectionPermission}.preview.viewPreviousVersion`;
 const activeStores = { type: 'store', active: { $ne: false }, isActive: { $ne: false }, archivedAt: null };
 const visibilityFields = ['visibilityMode', 'permissionIds', 'audienceRestriction', 'stationIds'];
 const hasVisibilityFields = (fields) => visibilityFields.some((key) => Object.hasOwn(fields, key));
@@ -65,16 +73,21 @@ function handle(action) {
 }
 
 // Draft CRUD uses the module permission until action-specific permissions are added.
-function assertPermission(req, path) {
+function canUsePermission(req, path) {
   const permissions = getPermissionMap();
   const parts = path.split('.');
   for (let depth = 1; depth <= parts.length; depth++) {
     const name = parts.slice(0, depth).join('.');
     const id = permissions.get(name);
     if (!req.user || id == null || !hasEffectiveAccess(req.user, req.user.role, id)) {
-      fail(403, `Access denied for ${name}.`);
+      return false;
     }
   }
+  return true;
+}
+
+function assertPermission(req, path) {
+  if (!canUsePermission(req, path)) fail(403, `Access denied for ${path}.`);
 }
 
 const permit = (path) => handle((req, res, next) => {
@@ -122,11 +135,19 @@ router.get('/visibility-options', handle(async (req, res) => {
   });
 }));
 
-for (const name of ['collectionId', 'documentId', 'sectionId']) {
+for (const name of ['collectionId', 'documentId', 'sectionId', 'revisionId', 'imageSectionId']) {
   router.param(name, (req, res, next, id) => {
     if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: 'Invalid documentation ID.' });
     next();
   });
+}
+
+function locked(action) {
+  return handle((req, res) => revisions.withDocumentationWrite(req.params.collectionId, async () => {
+    await loadCollection(req, res, () => {});
+    if (req.params.documentId) await loadDocument(req, res, () => {}, true);
+    return action(req, res);
+  }));
 }
 
 async function findRecord(Model, filter) {
@@ -152,14 +173,25 @@ function loadCollection(req, res, next) {
   });
 }
 
-function loadDocument(req, res, next) {
-  return findRecord(Document, {
+async function loadDocument(req, res, next, holdsLock = false) {
+  const filter = {
     _id: req.params.documentId,
     collectionId: req.documentationCollection.id,
-  }).then((document) => {
-    req.documentationDocument = document;
-    next();
-  });
+  };
+  let document = await findRecord(Document, filter);
+  if (document.pendingDraftRestore) {
+    const resume = async () => {
+      const fresh = await findRecord(Document, filter);
+      const restored = await revisions.finishDocumentRestore(fresh);
+      if (!restored) return fresh;
+      const result = await findRecord(Document, filter);
+      await logDraftRestore(req, result, restored, true);
+      return result;
+    };
+    document = holdsLock ? await resume() : await revisions.withDocumentationWrite(filter.collectionId, resume);
+  }
+  req.documentationDocument = document;
+  next();
 }
 
 async function draftSection(document, sectionId, active = false) {
@@ -381,6 +413,15 @@ function audit(req, kind, action, record, before, statusCode, options) {
   });
 }
 
+function logDraftRestore(req, document, restored, recovered = false) {
+  return audit(req, 'Document', 'update', document, undefined, 200, {
+    after: { sourceRevisionId: restored.revisionId, draftRestoreGeneration: document.draftRestoreGeneration },
+    message: `Document draft restored from ${restored.label}.`,
+    ...(recovered ? { actor: { userId: restored.requestedBy, username: undefined, role: undefined,
+      locationId: undefined, locationName: undefined } } : {}),
+  });
+}
+
 async function update(record, req, res, fields, kind, visibilityPermission) {
   const values = editable(req.body, fields);
   if (visibilityPermission && hasVisibilityFields(values)) {
@@ -495,15 +536,16 @@ router.patch(`${collections}/:collectionId`, permit(`${collectionPermission}.edi
   requireActive(req.documentationCollection);
   return update(req.documentationCollection, req, res, collectionFields, 'Collection');
 }));
-router.delete(`${collections}/:collectionId`, permit(`${collectionPermission}.archive`), handle((req, res) => {
+router.delete(`${collections}/:collectionId`, permit(`${collectionPermission}.archive`), locked((req, res) => {
   requireActive(req.documentationCollection);
   return archive(req, res, 'Collection', req.documentationCollection);
 }));
 router.post(`${collections}/:collectionId/restore`, permit(`${collectionPermission}.archive`),
-  handle((req, res) => restore(req, res, 'Collection', req.documentationCollection)));
+  locked((req, res) => restore(req, res, 'Collection', req.documentationCollection)));
 
 router.get(documents, permit(documentPermission), handle(async (req, res) => {
-  res.json(await listOrdered(Document, { collectionId: req.documentationCollection.id }, 'title'));
+  const items = await listOrdered(Document, { collectionId: req.documentationCollection.id }, 'title');
+  res.json(await revisions.flagDocumentDrafts(items));
 }));
 
 router.post(documents, permit(`${documentPermission}.add`), handle(async (req, res) => {
@@ -520,23 +562,55 @@ router.patch(`${documents}/order`, permit(`${documentPermission}.edit`), handle(
 
 router.use(`${documents}/:documentId`, permit(documentPermission), handle(loadDocument));
 router.get(`${documents}/:documentId`, (req, res) => res.json(req.documentationDocument));
-router.patch(`${documents}/:documentId`, permit(`${documentPermission}.edit`), handle((req, res) => {
+router.patch(`${documents}/:documentId`, permit(`${documentPermission}.edit`), locked((req, res) => {
   requireActive(req.documentationCollection, req.documentationDocument);
   return update(req.documentationDocument, req, res, documentFields, 'Document', documentVisibility);
 }));
-router.delete(`${documents}/:documentId`, permit(`${documentPermission}.archive`), handle((req, res) => {
+router.delete(`${documents}/:documentId`, permit(`${documentPermission}.archive`), locked((req, res) => {
   requireActive(req.documentationCollection, req.documentationDocument);
   return archive(req, res, 'Document', req.documentationDocument);
 }));
-router.post(`${documents}/:documentId/restore`, permit(`${documentPermission}.archive`), handle((req, res) => {
+router.post(`${documents}/:documentId/restore`, permit(`${documentPermission}.archive`), locked((req, res) => {
   requireActive(req.documentationCollection);
   return restore(req, res, 'Document', req.documentationDocument);
 }));
 
-router.get(`${documents}/:documentId/preview`, permit(`${documentPermission}.preview`),
-  handle((req, res) => listSections(req, res, false)));
-router.get(`${documents}/:documentId/preview/images/:sectionId/:imageId`,
+router.get(documentPreview, permit(`${documentPermission}.preview`), locked(async (req, res) => {
+  res.json(await revisions.documentPreview(req.documentationDocument, canUsePermission(req, documentHistoryPermission)));
+}));
+router.post(`${documentPreview}/review`, permit(publishPermission), locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
+  res.json(await revisions.review(req.documentationDocument, req.user._id));
+}));
+router.post(`${documentPreview}/publish`, permit(publishPermission), locked(async (req, res) => {
+  const document = req.documentationDocument;
+  requireActive(req.documentationCollection, document);
+  const { token, revisionNote } = req.body ?? {};
+  const result = await revisions.publish(document, req.user._id, token, revisionNote);
+  if (!result.alreadyPublished) {
+    await audit(req, 'Revision', 'create', null, { publishedRevisionId: document.publishedRevisionId }, 201, {
+      resourceId: result.revision.id,
+      resourceIds: [document._id, ...result.changes.map((change) => change.sectionId)],
+      after: { publishedRevisionId: result.revision.id, revisionNumber: result.revision.number },
+      message: `Published documentation ${result.revision.label}.`,
+    });
+  }
+  res.status(result.alreadyPublished ? 200 : 201).json(result.revision);
+}));
+router.get(`${documentPreview}/images/:sectionId/:imageId`,
   permit(`${documentPermission}.preview`), handle((req, res) => serveImage(req, res, false)));
+router.get(`${documentPreview}/revisions/:revisionId`, permit(`${documentPermission}.preview`),
+  handle((req, res) => historicalPreview(req, res, documentHistoryPermission)));
+router.get(`${documentPreview}/revisions/:revisionId/images/:imageSectionId/:imageId`, permit(`${documentPermission}.preview`),
+  handle((req, res) => historicalImage(req, res, documentHistoryPermission)));
+router.post(`${documentPreview}/revisions/:revisionId/restore`, permit(documentHistoryPermission),
+  permit(`${documentPermission}.edit`), permit(`${sectionPermission}.edit`), locked(async (req, res) => {
+    await replaceDocumentDraft(req, res, documentHistoryPermission);
+  }));
+router.post(`${documentPreview}/discard`, permit(`${documentPermission}.preview`),
+  permit(`${documentPermission}.edit`), permit(`${sectionPermission}.edit`), locked(async (req, res) => {
+    await replaceDocumentDraft(req, res);
+  }));
 
 router.use(sections, permit(sectionPermission), handle((req, res, next) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -569,6 +643,10 @@ async function serveImage(req, res, allowPending) {
     (!allowPending || !await isPendingImageFor(imageId, section._id, req.user._id))) {
     fail(404, 'Documentation image not found.');
   }
+  await serveBlob(imageId, res);
+}
+
+async function serveBlob(imageId, res) {
   const image = await downloadDocumentationImage(imageId);
   if (!image?.readableStreamBody) fail(404, 'Documentation image not found.');
   res.set({ 'Content-Type': CONTENT_TYPE, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -579,12 +657,101 @@ async function serveImage(req, res, allowPending) {
   }
 }
 
+async function publishedRevision(req, historyPermission) {
+  const { revisionId } = req.params;
+  const document = req.documentationDocument;
+  const previous = revisionId !== String(document.publishedRevisionId);
+  if (previous) assertPermission(req, historyPermission);
+  const chain = await revisions.publishedChain(document, previous);
+  const revision = chain.find((item) => String(item._id) === revisionId);
+  if (!revision) fail(404, 'Published revision not found.');
+  return revision;
+}
+
+async function restoreSource(req, historyPermission) {
+  if (req.body?.confirmed !== true) fail(400, 'Confirm that the current draft can be replaced.');
+  const revision = await publishedRevision(req, historyPermission);
+  if (String(revision._id) === String(req.documentationDocument.publishedRevisionId)) {
+    fail(400, 'Choose a previous revision to restore.');
+  }
+  return revision;
+}
+
+async function discardSource(req) {
+  if (req.body?.confirmed !== true) fail(400, 'Confirm that the draft changes can be discarded.');
+  const document = req.documentationDocument;
+  if (!document.publishedRevisionId) fail(409, 'Publish a live version before discarding draft changes.');
+  if (req.body.liveRevisionId !== String(document.publishedRevisionId)) {
+    fail(409, 'The live version changed. Reopen the preview before discarding.');
+  }
+  return findRecord(Revision, { _id: document.publishedRevisionId, documentId: document._id });
+}
+
+async function replaceDocumentDraft(req, res, historyPermission) {
+  const current = req.documentationDocument;
+  requireActive(req.documentationCollection, current);
+  const revision = historyPermission ? await restoreSource(req, historyPermission) : await discardSource(req);
+  const restored = await revisions.restoreDocument(current, revision, req.user._id);
+  const document = await findRecord(Document, { _id: current._id });
+  await logDraftRestore(req, document, restored);
+  res.json({ label: restored.label });
+}
+
+async function replaceSectionDraft(req, res, historyPermission) {
+  const current = req.documentationDocument;
+  requireActive(req.documentationCollection, current);
+  const source = historyPermission ? await restoreSource(req, historyPermission) : await discardSource(req);
+  const section = await draftSection(current, req.params.sectionId, true);
+  const before = auditState(section);
+  await revisions.restoreSection(section, source);
+  await audit(req, 'Section', 'update', section, before, 200, {
+    message: historyPermission ? 'Section draft restored from a previous version.' : 'Section draft changes discarded.',
+    after: { ...auditState(section), sourceRevisionId: source._id },
+  });
+  res.json(section);
+}
+
+async function historicalPreview(req, res, historyPermission, sectionId) {
+  const revision = await publishedRevision(req, historyPermission);
+  const rows = await revisions.revisionSections(revision._id);
+  const selected = sectionId ? revisions.sectionBranch(rows, sectionId) : rows;
+  if (sectionId && !selected.length) fail(404, 'This section does not exist in the selected revision.');
+  const metadata = !sectionId && revision.changes === undefined
+    ? await Revision.findOne({ _id: revision._id, documentId: req.documentationDocument._id }).select('changes').lean()
+    : revision;
+  res.json({
+    title: revision.title, sections: revisions.previewRows(selected),
+    ...(!sectionId ? { changes: metadata?.changes ?? [], titleChanged: revision.titleChanged } : {}),
+  });
+}
+
+async function historicalImage(req, res, historyPermission, rootSectionId) {
+  const revision = await publishedRevision(req, historyPermission);
+  const { imageSectionId, imageId } = req.params;
+  const manifest = await RevisionSection.findOne({ revisionId: revision._id, sectionId: imageSectionId }).lean();
+  const [row] = manifest ? await revisions.hydrateRevisionSections([manifest]) : [];
+  if (!row || !imageIds(row.bodyJson).has(imageId)) fail(404, 'Documentation image not found.');
+  if (rootSectionId && rootSectionId !== imageSectionId) {
+    let parentId = row.parentSectionId;
+    const visited = new Set();
+    while (parentId && String(parentId) !== rootSectionId) {
+      const key = String(parentId);
+      if (visited.has(key)) fail(404, 'Documentation image not found.');
+      visited.add(key);
+      const parent = await RevisionSection.findOne({ revisionId: revision._id, sectionId: parentId })
+        .select('parentSectionId').lean();
+      parentId = parent?.parentSectionId;
+    }
+    if (!parentId) fail(404, 'Documentation image not found.');
+  }
+  await serveBlob(imageId, res);
+}
+
 router.get(`${sections}/:sectionId/images/:imageId`, handle((req, res) => serveImage(req, res, true)));
 
-async function listSections(req, res, includeArchived = true) {
+async function listSections(req, res) {
   const records = await Section.find({
     documentId: req.documentationDocument.id,
-    ...(includeArchived ? {} : { archivedAt: null }),
   }).sort({ sortOrder: 1, _id: 1 }).lean();
   const byParent = new Map();
   for (const section of records) {
@@ -605,12 +772,13 @@ async function listSections(req, res, includeArchived = true) {
     const children = byParent.get(section._id.toString()) ?? [];
     for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
   }
-  res.json(visible);
+  res.json(await revisions.flagSectionDrafts(req.documentationDocument, visible));
 }
 
-router.get(sections, handle((req, res) => listSections(req, res)));
+router.get(sections, locked((req, res) => listSections(req, res)));
 
-router.post(sections, permit(`${sectionPermission}.add`), handle(async (req, res) => {
+router.post(sections, permit(`${sectionPermission}.add`), locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
   const { parentSectionId, copyFromSectionId, ...fields } = editable(req.body, [...sectionCreateFields, 'parentSectionId', 'copyFromSectionId']);
   if (hasVisibilityFields(fields)) assertPermission(req, sectionVisibility);
   if (Object.hasOwn(fields, 'applicablePageLink')) assertPermission(req, sectionLink);
@@ -625,6 +793,7 @@ router.post(sections, permit(`${sectionPermission}.add`), handle(async (req, res
     if (!isObjectIdOrHexString(copyFromSectionId)) fail(400, 'Invalid source section ID.');
     const source = await activeRecord(Section, { _id: copyFromSectionId });
     const sourceDocument = await activeRecord(Document, { _id: source.documentId });
+    if (sourceDocument.pendingDraftRestore) fail(409, 'The source document draft is being restored.');
     await activeRecord(Collection, { _id: sourceDocument.collectionId });
     const draft = await draftSection(sourceDocument, copyFromSectionId, true);
     fields.title = draft.title;
@@ -640,7 +809,8 @@ router.post(sections, permit(`${sectionPermission}.add`), handle(async (req, res
   res.status(201).json(section);
 }));
 
-router.patch(`${sections}/order`, permit(`${sectionPermission}.edit`), handle(async (req, res) => {
+router.patch(`${sections}/order`, permit(`${sectionPermission}.edit`), locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
   const { sectionId, targetId } = req.body ?? {};
   if (!isObjectIdOrHexString(sectionId) || !isObjectIdOrHexString(targetId)) {
     fail(400, 'Invalid section ID.');
@@ -671,16 +841,33 @@ router.patch(`${sections}/order`, permit(`${sectionPermission}.edit`), handle(as
   res.sendStatus(204);
 }));
 
-router.get(`${sections}/:sectionId`, handle(async (req, res) => {
+router.get(`${sections}/:sectionId`, locked(async (req, res) => {
   res.json(await draftSection(req.documentationDocument, req.params.sectionId));
 }));
 
-router.head(`${sections}/:sectionId/preview`, permit(`${sectionPermission}.preview`), handle(async (req, res) => {
+router.head(sectionPreview, permit(`${sectionPermission}.preview`), handle(async (req, res) => {
   await draftSection(req.documentationDocument, req.params.sectionId);
   res.sendStatus(204);
 }));
+router.get(sectionPreview, permit(`${sectionPermission}.preview`), locked(async (req, res) => {
+  await draftSection(req.documentationDocument, req.params.sectionId);
+  res.json(await revisions.sectionVersions(req.documentationDocument, req.params.sectionId, canUsePermission(req, sectionHistoryPermission)));
+}));
+router.get(`${sectionPreview}/revisions/:revisionId`, permit(`${sectionPermission}.preview`),
+  handle((req, res) => historicalPreview(req, res, sectionHistoryPermission, req.params.sectionId)));
+router.get(`${sectionPreview}/revisions/:revisionId/images/:imageSectionId/:imageId`, permit(`${sectionPermission}.preview`),
+  handle((req, res) => historicalImage(req, res, sectionHistoryPermission, req.params.sectionId)));
+router.post(`${sectionPreview}/revisions/:revisionId/restore`, permit(sectionHistoryPermission),
+  permit(`${sectionPermission}.edit`), locked(async (req, res) => {
+    await replaceSectionDraft(req, res, sectionHistoryPermission);
+  }));
+router.post(`${sectionPreview}/discard`, permit(`${sectionPermission}.preview`),
+  permit(`${sectionPermission}.edit`), locked(async (req, res) => {
+    await replaceSectionDraft(req, res);
+  }));
 
-router.patch(`${sections}/:sectionId`, permit(`${sectionPermission}.edit`), handle(async (req, res) => {
+router.patch(`${sections}/:sectionId`, permit(`${sectionPermission}.edit`), locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
   const section = await draftSection(req.documentationDocument, req.params.sectionId, true);
   const fields = editable(req.body, sectionFields);
   if (hasVisibilityFields(fields)) assertPermission(req, sectionVisibility);
@@ -703,13 +890,15 @@ router.patch(`${sections}/:sectionId`, permit(`${sectionPermission}.edit`), hand
   res.json(section);
 }));
 
-router.delete(`${sections}/:sectionId`, permit(`${sectionPermission}.archive`), handle(async (req, res) => {
+router.delete(`${sections}/:sectionId`, permit(`${sectionPermission}.archive`), locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
   const documentId = req.documentationDocument.id;
   const section = await draftSection(req.documentationDocument, req.params.sectionId, true);
   await archive(req, res, 'Section', section, await nextSectionOrder(documentId, section.parentSectionId));
 }));
 
-router.post(`${sections}/:sectionId/restore`, permit(`${sectionPermission}.archive`), handle(async (req, res) => {
+router.post(`${sections}/:sectionId/restore`, permit(`${sectionPermission}.archive`), locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
   const documentId = req.documentationDocument.id;
   const section = await draftSection(req.documentationDocument, req.params.sectionId);
   if (section.parentSectionId) await draftSection(req.documentationDocument, section.parentSectionId, true);
