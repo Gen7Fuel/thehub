@@ -253,17 +253,25 @@ async function checkCardsOnPage(page, cardNumbers) {
   return results;
 }
 
+const pagerText = (page) => page.evaluate(() => (document.body.innerText.match(/\d+\s*[-–]\s*\d+\s+of\s+\d+/) || [''])[0]);
+
 // True when the Accounts page has an account with exactly this name.
 async function accountExistsOnPage(page, name) {
   await page.goto(ACCOUNTS_URL, { waitUntil: 'networkidle', timeout: 60000 });
   await page.getByRole('button', { name: 'New', exact: true }).last().waitFor({ timeout: WAIT });
   await page.waitForTimeout(1500);
   for (let pageNumber = 0; pageNumber < 40; pageNumber++) {
+    const range = await pagerText(page);
     const names = await page.$$eval('tbody tr', (rows) => rows.map((row) => [...row.cells].map((cell) => cell.textContent.trim())));
     if (names.some((cells) => cells.some((cell) => same(cell, name)))) return true;
     const next = page.getByRole('button', { name: /next page/i }).first();
     if (!(await next.count()) || (await next.isDisabled())) return false;
     await next.click({ timeout: WAIT });
+    // Read the next page only once the pager shows it, or the same page could be read twice.
+    await page.waitForFunction((old) => {
+      const m = (document.body.innerText.match(/\d+\s*[-–]\s*\d+\s+of\s+\d+/) || [''])[0];
+      return m && m !== old;
+    }, range, { timeout: WAIT }).catch(() => {});
     await page.waitForTimeout(800);
   }
   throw statusError('GVM_ACCOUNT_LIST_UNCLEAR');
@@ -289,9 +297,15 @@ async function ensureAccountOnPage(page, { name, code }) {
   }
   try {
     await dialog.getByRole('button', { name: 'Save', exact: true }).click({ timeout: WAIT });
-    await dialog.waitFor({ state: 'hidden', timeout: WAIT });
+    await dialog.waitFor({ state: 'hidden', timeout: 4000 });
   } catch {
     // It may still have saved. The read-back below decides; Save is never clicked again.
+  }
+  // GVM refuses a second account with the same name and says so. The list may not show that account
+  // (for example an inactive one), but it is there, so it is safe to use.
+  if (/Account Exists/i.test(await page.locator('body').innerText().catch(() => ''))) {
+    await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
+    return { created: false };
   }
   if (!(await accountExistsOnPage(page, name))) throw statusError('GVM_ACCOUNT_NOT_CONFIRMED');
   return { created: true };
