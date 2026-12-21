@@ -4,13 +4,24 @@ const Permission = require("../models/Permission");
 const Role = require("../models/Role");
 const User = require('../models/User');
 const router = express.Router();
-const { auth } = require("../middleware/authMiddleware");
+const { auth, hasEffectiveAccess } = require("../middleware/authMiddleware");
 const { logChange } = require('../middleware/changeLogger');
 const { requirePermission } = require('../utils/requirePermission');
+const { getPermissionMap } = require('../utils/permissionStore');
 
 const requireSettings = requirePermission('settings');
 const fuelInvoiceFields = ['fuelInvoiceShipToName', 'fuelInvoiceCustomerId'];
 const selectFuelInvoiceFields = fuelInvoiceFields.map(field => `+${field}`).join(' ');
+const sageEntityFields = ['sageEntityKey', 'sageEntityId'];
+const settingsMappingFields = [...fuelInvoiceFields, ...sageEntityFields];
+
+function selectSageEntityId(query, user) {
+  const permissionId = getPermissionMap().get('settings');
+  if (permissionId !== undefined && user && hasEffectiveAccess(user, user.role, permissionId) === true) {
+    query.select('+sageEntityId');
+  }
+  return query;
+}
 
 // Create a new location
 // router.post("/", async (req, res) => {
@@ -76,7 +87,7 @@ router.get("/name/:stationName", async (req, res) => {
 // for login, registration, and shared pickers that intentionally do not require auth.
 router.get('/settings', auth, async (req, res) => {
   try {
-    const locations = await Location.find({ type: 'store' });
+    const locations = await selectSageEntityId(Location.find({ type: 'store' }), req.user);
     res.status(200).json(locations);
   } catch (error) {
     console.error('Error fetching locations for Settings:', error);
@@ -86,7 +97,8 @@ router.get('/settings', auth, async (req, res) => {
 
 router.get('/settings/:id', auth, async (req, res) => {
   try {
-    const location = await Location.findById(req.params.id).select(selectFuelInvoiceFields);
+    const query = Location.findById(req.params.id).select(selectFuelInvoiceFields);
+    const location = await selectSageEntityId(query, req.user);
     if (!location) return res.status(404).json({ message: 'Location not found.' });
     res.status(200).json({ location });
   } catch (error) {
@@ -190,16 +202,16 @@ router.post('/:id/assign-users', async (req, res) => {
 });
 
 // UPDATE LOCATION
-function authorizeFuelInvoiceUpdate(req, res, next) {
+function authorizeSettingsMappingUpdate(req, res, next) {
   const keys = Object.keys(req.body ?? {});
   const changesMapping = keys.some(key =>
-    fuelInvoiceFields.some(field => key === field || key.startsWith(`${field}.`))
+    settingsMappingFields.some(field => key === field || key.startsWith(`${field}.`))
   );
   if (!changesMapping) return next();
   return requireSettings(req, res, next);
 }
 
-router.put("/:id", authorizeFuelInvoiceUpdate, async (req, res) => {
+router.put("/:id", authorizeSettingsMappingUpdate, async (req, res) => {
   const { id } = req.params;
   const updateData = req.body;
   if (Object.keys(updateData ?? {}).some(key => key === 'availableGradeIds' || key.startsWith('availableGradeIds.'))) {
@@ -209,6 +221,18 @@ router.put("/:id", authorizeFuelInvoiceUpdate, async (req, res) => {
     fuelInvoiceFields.some(field => key.startsWith(`${field}.`))
   )) {
     return res.status(400).json({ message: 'Update the fuel invoice mapping as two text fields.' });
+  }
+  if (Object.keys(updateData ?? {}).some(key =>
+    sageEntityFields.some(field => key.startsWith(`${field}.`))
+  )) {
+    return res.status(400).json({ message: 'Update the Sage entity mapping as text fields.' });
+  }
+  const changedEntityFields = sageEntityFields.filter(field => Object.hasOwn(updateData ?? {}, field));
+  for (const field of changedEntityFields) {
+    if (typeof updateData[field] !== 'string' || updateData[field].trim().length > 64) {
+      return res.status(400).json({ message: 'Enter a Sage entity ID or record key of up to 64 characters.' });
+    }
+    updateData[field] = updateData[field].trim();
   }
   const changesMapping = fuelInvoiceFields.some(field => Object.hasOwn(updateData ?? {}, field));
   if (changesMapping) {
@@ -228,6 +252,7 @@ router.put("/:id", authorizeFuelInvoiceUpdate, async (req, res) => {
   try {
     const beforeQuery = Location.findById(id);
     if (changesMapping) beforeQuery.select(selectFuelInvoiceFields);
+    if (changedEntityFields.includes('sageEntityId')) beforeQuery.select('+sageEntityId');
     const beforeLocation = await beforeQuery;
     if (!beforeLocation) {
       return res.status(404).json({ message: "Location not found." });
@@ -238,6 +263,7 @@ router.put("/:id", authorizeFuelInvoiceUpdate, async (req, res) => {
       { new: true, runValidators: true }
     );
     if (changesMapping) updateQuery.select(selectFuelInvoiceFields);
+    if (changedEntityFields.includes('sageEntityId')) updateQuery.select('+sageEntityId');
     const location = await updateQuery;
     if (!location) {
       return res.status(404).json({ message: "Location not found." });

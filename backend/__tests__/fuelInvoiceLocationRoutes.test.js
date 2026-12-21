@@ -27,7 +27,7 @@ function handlers(method, path) {
   return method === 'put' ? [auth, ...routeHandlers] : routeHandlers;
 }
 
-async function runRoute(routeHandlers, { role, body } = {}) {
+async function runRoute(routeHandlers, { role, body, override } = {}) {
   const req = {
     body,
     params: { id: locationId },
@@ -40,6 +40,7 @@ async function runRoute(routeHandlers, { role, body } = {}) {
     const user = { _id: locationId, role: {
       permissionsArray: [{ permId: settingsPermission, value: role === 'settings' }],
     } };
+    if (override !== undefined) user.customPermissionsArray = [{ permId: settingsPermission, value: override }];
     vi.spyOn(User, 'findById').mockReturnValue({
       populate: () => ({ select: () => ({ lean: async () => user }) }),
     });
@@ -120,5 +121,51 @@ describe('Fuel invoice locations contract', () => {
     expect(logChange).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       source: 'settings.sites', after: expect.objectContaining(mapping),
     }));
+  });
+
+  it.each([{ sageEntityId: 'G230' }, { sageEntityKey: '152' }])(
+    'requires the Settings permission for a Sage entity field', async body => {
+      const update = vi.spyOn(Location, 'findByIdAndUpdate');
+      expect((await runRoute(handlers('put', '/:id'), { role: 'operator', body })).statusCode).toBe(403);
+      expect(update).not.toHaveBeenCalled();
+    }
+  );
+
+  it('selects the optional Sage entity ID only for users with Settings access', async () => {
+    const listQuery = Object.assign(Promise.resolve([]), { select: vi.fn() });
+    const detailQuery = Object.assign(Promise.resolve(new Location({ _id: locationId })), { select: vi.fn() });
+    detailQuery.select.mockReturnValue(detailQuery);
+    vi.spyOn(Location, 'find').mockReturnValue(listQuery);
+    vi.spyOn(Location, 'findById').mockReturnValue(detailQuery);
+    for (const [path, projection] of [['/settings', listQuery.select], ['/settings/:id', detailQuery.select]]) {
+      expect((await runRoute(handlers('get', path), { role: 'operator' })).statusCode).toBe(200);
+      expect((await runRoute(handlers('get', path), { role: 'settings', override: false })).statusCode).toBe(200);
+      expect(projection).not.toHaveBeenCalledWith('+sageEntityId');
+      expect((await runRoute(handlers('get', path), { role: 'settings' })).statusCode).toBe(200);
+      expect(projection).toHaveBeenCalledWith('+sageEntityId');
+    }
+    expect(Location.schema.path('sageEntityId').options.select).toBe(false);
+    expect(Location.schema.path('sageEntityKey').options.select).toBeUndefined();
+  });
+
+  it('validates and audits Sage entity edits independently of the fuel invoice mapping', async () => {
+    const before = new Location({ _id: locationId, sageEntityKey: '152' });
+    const after = new Location({ ...before.toObject(), sageEntityId: 'G230' });
+    const locationQuery = doc => Object.assign(Promise.resolve(doc), { select: vi.fn() });
+    vi.spyOn(Location, 'findById').mockReturnValue(locationQuery(before));
+    const update = vi.spyOn(Location, 'findByIdAndUpdate').mockReturnValue(locationQuery(after));
+    const submit = body => runRoute(handlers('put', '/:id'), { role: 'settings', body });
+    expect((await submit({ 'sageEntityId.invalid': 'G230' })).statusCode).toBe(400);
+    expect((await submit({ sageEntityKey: 152 })).statusCode).toBe(400);
+    expect((await submit({ sageEntityId: 'G'.repeat(65) })).statusCode).toBe(400);
+    expect(update).not.toHaveBeenCalled();
+
+    expect((await submit({ sageEntityId: ' G230 ' })).statusCode).toBe(200);
+    expect(update).toHaveBeenLastCalledWith(locationId, { $set: { sageEntityId: 'G230' } }, { new: true, runValidators: true });
+    expect(logChange).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      source: 'settings.sites', after: expect.objectContaining({ sageEntityId: 'G230', sageEntityKey: '152' }),
+    }));
+    expect((await submit({ sageEntityKey: ' ' })).statusCode).toBe(200);
+    expect(update).toHaveBeenLastCalledWith(locationId, { $set: { sageEntityKey: '' } }, { new: true, runValidators: true });
   });
 });
