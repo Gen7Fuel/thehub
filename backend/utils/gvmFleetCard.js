@@ -1,0 +1,223 @@
+// Creates new fleet cards in GVM Unifi, with their PIN, and lists GVM's accounts. Used when Desk
+// approves a Fleet Application. Every read is a separate step so "GVM shows it" is never confused
+// with "unsure", and everything is safe to repeat: an existing card is checked, never added twice.
+
+const { withGvmPage, openCardList, openCard, statusError } = require('./gvmCardStatusScraper');
+
+const WAIT = 15000;
+const CARD_NO = /^Card (?:No\.?|Number)\s*\*?$/i;
+const FULL_NAME = /^Full Name\s*\*?$/i;
+const PIN = /^Pin\s*\*?$/i;
+const CARD_TYPE = 'Single';
+const CUT = /\s*(\.\.\.|…)$/;
+
+const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+const same = (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase();
+
+/**
+ * Filters the card list to one number and reports what GVM shows.
+ * Returns { exists: false } only when GVM clearly shows an empty result; anything unclear throws,
+ * because "could not tell" must never be treated as "the card is not there".
+ */
+async function readCardOnPage(page, cardNumber) {
+  await openCardList(page);
+  const headers = page.locator('thead');
+  const filter = headers.getByRole('textbox', { name: CARD_NO }).or(headers.getByPlaceholder(CARD_NO));
+  await filter.fill(cardNumber, { timeout: WAIT });
+  await filter.press('Enter');
+
+  const outcome = await page.waitForFunction((number) => {
+    const rows = [...document.querySelectorAll('tbody tr')].filter((row) => row.getClientRects().length);
+    const text = document.body.innerText;
+    const matching = rows.filter((row) => [...row.cells].some((cell) => cell.textContent.trim() === number));
+    if (rows.length === 1 && matching.length === 1 && /\b1\s*[-–]\s*1\s+of\s+1\b/i.test(text)) return 'found';
+    if (/\b0\s*[-–]\s*0\s+of\s+0\b|no matching records|no records/i.test(text) && !matching.length) return 'empty';
+    return false;
+  }, cardNumber, { timeout: WAIT }).then((handle) => handle.jsonValue()).catch(() => null);
+
+  if (outcome === 'empty') return { exists: false };
+  if (outcome !== 'found') throw statusError('GVM_CARD_LIST_UNCLEAR');
+
+  // Same column layout the card sync reads: account, card number, full name, type, status.
+  const cells = await page.locator('tbody tr').first().locator('td').allInnerTexts();
+  const column = cells.findIndex((cell) => cell.trim() === cardNumber);
+  if (column < 0) throw statusError('GVM_CARD_LIST_UNCLEAR');
+  const status = clean(cells[column + 3]).toLowerCase();
+  if (status !== 'active' && status !== 'not active') throw statusError('GVM_CARD_LIST_UNCLEAR');
+  return {
+    exists: true,
+    accountName: clean(cells[column - 1]),
+    fullName: clean(cells[column + 1]),
+    active: status === 'active',
+  };
+}
+
+// GVM draws only the rows in view, so a long list must be scrolled in steps smaller than the window,
+// waiting for the rows to draw. Returns true when the bottom was reached.
+async function scrollList(page, popover) {
+  const atBottom = await popover.evaluate((el) => {
+    // The list that scrolls is the one taller than its window (its class is "mud-list-extended").
+    const list = [el, ...el.querySelectorAll('*')].find((e) => e.scrollHeight > e.clientHeight + 5) || el;
+    const before = list.scrollTop;
+    list.scrollTop += Math.max(100, Math.floor((list.clientHeight || 300) * 0.6));
+    return list.scrollTop === before || list.scrollTop + list.clientHeight >= list.scrollHeight - 2;
+  });
+  await page.waitForTimeout(300);
+  return atBottom;
+}
+
+async function pickFromList(page, dialog, label, optionText, { scroll = false } = {}) {
+  const control = dialog.locator('.mud-input-control').filter({
+    has: page.locator('label', { hasText: new RegExp(`^\\s*${label}`) }),
+  }).first();
+  await control.click({ timeout: WAIT });
+  const popover = page.locator('.mud-popover-open').last();
+  await popover.waitFor({ timeout: WAIT });
+  const option = popover.locator('.mud-list-item, [role="option"], li').filter({
+    hasText: new RegExp(`^\\s*${optionText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i'),
+  });
+  let bottomChecks = 0;
+  for (let attempt = 0; attempt < (scroll ? 120 : 1); attempt++) {
+    if (await option.count()) {
+      await option.first().click({ timeout: WAIT });
+      return;
+    }
+    if (!scroll) break;
+    // At the bottom, look once more after the last rows have drawn, then give up.
+    if (await scrollList(page, popover)) bottomChecks += 1;
+    if (bottomChecks > 2) break;
+  }
+  await page.keyboard.press('Escape').catch(() => {});
+  throw statusError(label === 'Account' ? 'GVM_ACCOUNT_NOT_FOUND' : 'GVM_OPTION_NOT_FOUND');
+}
+
+/**
+ * Fills GVM's New card form and saves it. With `dryRun` it fills and reads the form back, then closes it
+ * without saving (used to check the form safely).
+ * @returns {Promise<{filled: object}|{saved: true}>}
+ */
+async function addCardOnPage(page, input, { beforeSave = async () => {}, dryRun = false } = {}) {
+  const { fleetCardNumber, accountName, driverName, active } = input;
+
+  // Never add a duplicate: if GVM already lists the number there is nothing to create.
+  if ((await readCardOnPage(page, fleetCardNumber)).exists) throw statusError('GVM_CARD_ALREADY_EXISTS');
+  await openCardList(page);
+
+  await page.getByRole('button', { name: 'New', exact: true }).click({ timeout: WAIT });
+  const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
+  await dialog.waitFor({ timeout: WAIT });
+
+  await pickFromList(page, dialog, 'Account', accountName, { scroll: true });
+  await dialog.getByLabel(FULL_NAME).fill(driverName, { timeout: WAIT });
+  await pickFromList(page, dialog, 'Type', CARD_TYPE);
+  await dialog.getByLabel(CARD_NO).fill(fleetCardNumber, { timeout: WAIT });
+  const activeBox = dialog.getByRole('checkbox', { name: 'Active', exact: true });
+  await activeBox.setChecked(Boolean(active), { timeout: WAIT });
+
+  // Read the form back before Save: what is about to be saved must be what was asked for.
+  const filled = {
+    cardNumber: clean(await dialog.getByLabel(CARD_NO).inputValue()),
+    fullName: clean(await dialog.getByLabel(FULL_NAME).inputValue()),
+    active: await activeBox.isChecked(),
+    accountShown: clean(await dialog.locator('.mud-input-control').filter({
+      has: page.locator('label', { hasText: /^\s*Account/ }),
+    }).first().innerText()),
+  };
+  if (filled.cardNumber !== fleetCardNumber || filled.fullName !== clean(driverName) ||
+      filled.active !== Boolean(active) || !filled.accountShown.toLowerCase().includes(clean(accountName).toLowerCase())) {
+    throw statusError('GVM_FORM_MISMATCH');
+  }
+
+  if (dryRun) {
+    await dialog.getByRole('button', { name: 'Close' }).first().click().catch(() => {});
+    return { filled };
+  }
+
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  await save.waitFor({ timeout: WAIT });
+  // Persist the attempt before Save. From here on an interrupted worker may only re-read.
+  await beforeSave();
+  try {
+    await save.click({ timeout: WAIT });
+    await dialog.waitFor({ state: 'hidden', timeout: WAIT });
+  } catch {
+    // A timeout after the click may still have saved. The caller reads back; it never clicks Save again.
+  }
+  return { saved: true };
+}
+
+// GVM's account column may be cut off ("Some Long Acc...").
+function sameAccount(shown, wanted) {
+  if (same(shown, wanted)) return true;
+  return CUT.test(clean(shown)) && clean(wanted).toLowerCase().startsWith(clean(shown).replace(CUT, '').toLowerCase());
+}
+
+// The PIN is only on the card's edit window, not on the New one.
+async function ensurePinOnPage(page, cardNumber) {
+  const pin = cardNumber.slice(-4);
+  await openCardList(page);
+  let { dialog, verifyIdentity } = await openCard(page, cardNumber);
+  const field = dialog.getByLabel(PIN);
+  if (clean(await field.inputValue({ timeout: WAIT })) === pin) return;
+
+  await field.fill(pin, { timeout: WAIT });
+  await verifyIdentity();
+  if (clean(await field.inputValue()) !== pin) throw statusError('GVM_FORM_MISMATCH');
+  try {
+    await dialog.getByRole('button', { name: 'Update', exact: true }).click({ timeout: WAIT });
+    await dialog.waitFor({ state: 'hidden', timeout: WAIT });
+  } catch {
+    // It may still have saved. The read-back below decides.
+  }
+
+  await openCardList(page);
+  ({ dialog } = await openCard(page, cardNumber));
+  if (clean(await dialog.getByLabel(PIN).inputValue({ timeout: WAIT })) !== pin) throw statusError('GVM_PIN_NOT_SAVED');
+}
+
+async function ensureCardOnPage(page, { cardNumber, accountName, driverName }) {
+  await openCardList(page);
+  let seen = await readCardOnPage(page, cardNumber);
+  const alreadyExisted = seen.exists;
+  if (!seen.exists) {
+    await addCardOnPage(page, { fleetCardNumber: cardNumber, accountName, driverName, active: true });
+    await openCardList(page);
+    seen = await readCardOnPage(page, cardNumber);
+    if (!seen.exists) throw statusError('GVM_CARD_NOT_CONFIRMED');
+  }
+  // Never touch a card that belongs to someone else.
+  if (!sameAccount(seen.accountName, accountName)) throw statusError('GVM_CARD_OTHER_ACCOUNT');
+  await ensurePinOnPage(page, cardNumber);
+  return { alreadyExisted };
+}
+
+// The account names offered by the New card window. Nothing is saved.
+async function listAccountsOnPage(page) {
+  await openCardList(page);
+  await page.getByRole('button', { name: 'New', exact: true }).click({ timeout: WAIT });
+  const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
+  await dialog.waitFor({ timeout: WAIT });
+  await dialog.locator('.mud-input-control').filter({
+    has: page.locator('label', { hasText: /^\s*Account/ }),
+  }).first().click({ timeout: WAIT });
+  const popover = page.locator('.mud-popover-open').last();
+  await popover.waitFor({ timeout: WAIT });
+
+  const names = new Set();
+  let bottomChecks = 0;
+  for (let attempt = 0; attempt < 400 && bottomChecks <= 2; attempt++) {
+    for (const text of await popover.locator('.mud-list-item, [role="option"], li').allInnerTexts()) {
+      if (clean(text)) names.add(clean(text));
+    }
+    if (await scrollList(page, popover)) bottomChecks += 1;
+  }
+  await page.keyboard.press('Escape').catch(() => {});
+  await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
+  if (!names.size) throw statusError('GVM_ACCOUNT_LIST_UNCLEAR');
+  return [...names].sort((a, b) => a.localeCompare(b));
+}
+
+const ensureFleetCard = (input) => withGvmPage(input.cardNumber, (page) => ensureCardOnPage(page, input));
+const listGvmAccounts = () => withGvmPage(null, listAccountsOnPage);
+
+module.exports = { ensureFleetCard, listGvmAccounts, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
