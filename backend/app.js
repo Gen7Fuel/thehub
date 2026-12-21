@@ -234,9 +234,16 @@ const seedNotificationTemplates = async () => {
 // Create an async start function
 let socketSubscription;
 let stopping = false;
+const SHUTDOWN_LIMIT_MS = 60 * 1000;
 async function shutdown(code = 0) {
   if (stopping) return;
   stopping = true;
+  // A slow request must never hold up a release: the deploy tool gives up on a restart after about
+  // four minutes and then leaves the stack half-replaced. Anything still running after a minute is cut.
+  setTimeout(() => {
+    console.error('[api] Shutdown timed out');
+    process.exit(1);
+  }, SHUTDOWN_LIMIT_MS).unref();
   const httpClosed = new Promise(resolve => server.close(resolve));
   try {
     await Promise.all([require('./runtime/workers').closeWorkers(), require('./runtime/scheduler').closeScheduler()]);

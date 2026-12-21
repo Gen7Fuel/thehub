@@ -1,5 +1,7 @@
 const express = require("express");
 const { serviceKeyAuth } = require("../middleware/serviceKeyAuth");
+const { createPricebookJobs } = require("../utils/pricebookJobs");
+const { normalizeCsoCode } = require("../utils/csoPricebookPush");
 
 // What AR sees when GVM does not do what was asked.
 const MESSAGES = {
@@ -23,6 +25,20 @@ function createGvmFleetRouter(deps = {}) {
   const gvm = () => require("../utils/gvmFleetCard");
   const ensureCard = deps.ensureFleetCard || ((input) => gvm().ensureFleetCard(input));
   const listAccounts = deps.listGvmAccounts || (() => gvm().listGvmAccounts());
+  const listStations =
+    deps.listStations ||
+    (async () => {
+      const Location = require("../models/Location");
+      const rows = await Location.find({ csoCode: { $exists: true, $ne: "" } }, { stationName: 1, csoCode: 1, _id: 0 })
+        .sort({ stationName: 1 })
+        .lean();
+      return rows.map((r) => ({ stationName: r.stationName, csoCode: String(r.csoCode) }));
+    });
+  const jobs =
+    deps.pricebookJobs ||
+    createPricebookJobs({
+      push: (input) => require("../utils/csoPricebookPush").pushPricebook(input),
+    });
 
   // One browser at a time: GVM shares a single session.
   let queue = Promise.resolve();
@@ -46,6 +62,34 @@ function createGvmFleetRouter(deps = {}) {
     } catch (error) {
       return failed(res, error);
     }
+  });
+
+  // The sites Hub knows, with their CStoreOffice codes (from the site settings).
+  router.get("/stations", async (req, res) => {
+    try {
+      return res.json({ ok: true, stations: await listStations() });
+    } catch (error) {
+      console.error("[gvm-fleet] stations:", error.message);
+      return res.status(500).json({ error: "The site list could not be read.", code: "stations_failed" });
+    }
+  });
+
+  // Starts the price book push for a site and answers at once; it runs 2 to 10 minutes.
+  // body: { csoCode }
+  router.post("/pricebook", (req, res) => {
+    let csoCode;
+    try {
+      csoCode = normalizeCsoCode(req.body?.csoCode);
+    } catch (error) {
+      return res.status(400).json({ error: error.message, code: "invalid_input" });
+    }
+    return res.status(202).json({ ok: true, job: jobs.view(jobs.start(csoCode)) });
+  });
+
+  router.get("/pricebook/:id", (req, res) => {
+    const job = jobs.get(String(req.params.id));
+    if (!job) return res.status(404).json({ error: "Unknown push.", code: "unknown_job" });
+    return res.json({ ok: true, job: jobs.view(job) });
   });
 
   // body: { accountName, cardNumber, driverName }

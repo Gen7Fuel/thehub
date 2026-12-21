@@ -52,6 +52,20 @@ async function readCardOnPage(page, cardNumber) {
   };
 }
 
+// GVM draws only the rows in view, so a long list must be scrolled in steps smaller than the window,
+// waiting for the rows to draw. Returns true when the bottom was reached.
+async function scrollList(page, popover) {
+  const atBottom = await popover.evaluate((el) => {
+    // The list that scrolls is the one taller than its window (its class is "mud-list-extended").
+    const list = [el, ...el.querySelectorAll('*')].find((e) => e.scrollHeight > e.clientHeight + 5) || el;
+    const before = list.scrollTop;
+    list.scrollTop += Math.max(100, Math.floor((list.clientHeight || 300) * 0.6));
+    return list.scrollTop === before || list.scrollTop + list.clientHeight >= list.scrollHeight - 2;
+  });
+  await page.waitForTimeout(300);
+  return atBottom;
+}
+
 async function pickFromList(page, dialog, label, optionText, { scroll = false } = {}) {
   const control = dialog.locator('.mud-input-control').filter({
     has: page.locator('label', { hasText: new RegExp(`^\\s*${label}`) }),
@@ -62,17 +76,16 @@ async function pickFromList(page, dialog, label, optionText, { scroll = false } 
   const option = popover.locator('.mud-list-item, [role="option"], li').filter({
     hasText: new RegExp(`^\\s*${optionText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i'),
   });
-  for (let attempt = 0; attempt < (scroll ? 25 : 1); attempt++) {
+  let bottomChecks = 0;
+  for (let attempt = 0; attempt < (scroll ? 120 : 1); attempt++) {
     if (await option.count()) {
       await option.first().click({ timeout: WAIT });
       return;
     }
     if (!scroll) break;
-    await popover.evaluate((el) => {
-      const list = el.querySelector('.mud-list') || el;
-      list.scrollTop += list.clientHeight || 300;
-    });
-    await page.waitForTimeout(250);
+    // At the bottom, look once more after the last rows have drawn, then give up.
+    if (await scrollList(page, popover)) bottomChecks += 1;
+    if (bottomChecks > 2) break;
   }
   await page.keyboard.press('Escape').catch(() => {});
   throw statusError(label === 'Account' ? 'GVM_ACCOUNT_NOT_FOUND' : 'GVM_OPTION_NOT_FOUND');
@@ -191,18 +204,12 @@ async function listAccountsOnPage(page) {
   await popover.waitFor({ timeout: WAIT });
 
   const names = new Set();
-  let unchanged = 0;
-  for (let attempt = 0; attempt < 200 && unchanged < 3; attempt++) {
-    const before = names.size;
+  let bottomChecks = 0;
+  for (let attempt = 0; attempt < 400 && bottomChecks <= 2; attempt++) {
     for (const text of await popover.locator('.mud-list-item, [role="option"], li').allInnerTexts()) {
       if (clean(text)) names.add(clean(text));
     }
-    unchanged = names.size === before ? unchanged + 1 : 0;
-    await popover.evaluate((el) => {
-      const list = el.querySelector('.mud-list') || el;
-      list.scrollTop += list.clientHeight || 300;
-    });
-    await page.waitForTimeout(200);
+    if (await scrollList(page, popover)) bottomChecks += 1;
   }
   await page.keyboard.press('Escape').catch(() => {});
   await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
