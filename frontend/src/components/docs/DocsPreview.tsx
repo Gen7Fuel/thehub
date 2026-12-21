@@ -19,7 +19,7 @@ interface Version {
 
 interface SavedPreview {
   title: string
-  sections: { _id: string; number: string; title: string; bodyJson: JSONContent }[]
+  sections: { _id: string; number: string; title: string; bodyJson: JSONContent; versionLabel?: string; draftSectionVersion?: boolean }[]
   changes?: SectionChange[]
   titleChanged?: boolean
 }
@@ -110,23 +110,29 @@ export function PreviewPaper({ title, sections, imagePermission, scrollTarget }:
 
   useEffect(() => {
     if (!editor || !scrollTarget) return
+    let highlighted: Element | undefined
     const frame = requestAnimationFrame(() => {
       const root = paper.current
       const target = Array.from(root?.querySelectorAll('[data-section-anchor]') ?? [])
         .find((element) => element.getAttribute('data-section-anchor') === scrollTarget.id)
       const viewport = root?.closest('[data-guide-scroll]')
       if (target && viewport) {
+        highlighted = target
+        target.setAttribute('data-guide-highlight', '')
         viewport.scrollTo?.({
           top: viewport.scrollTop + target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - 16,
           behavior: scrollTarget.smooth ? 'smooth' : 'instant',
         })
       }
     })
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(frame)
+      highlighted?.removeAttribute('data-guide-highlight')
+    }
   }, [editor, scrollTarget])
 
   return (
-    <article ref={paper} className="mx-auto min-h-[min(11in,75vh)] w-full max-w-[8.5in] bg-white px-[min(7vw,0.85in)] py-14 text-[11pt] leading-relaxed text-slate-900 shadow-sm ring-1 ring-slate-200 [font-family:Calibri,'Segoe_UI',sans-serif]">
+    <article ref={paper} className="mx-auto min-h-[min(11in,75vh)] w-full max-w-[8.5in] bg-white px-[min(7vw,0.85in)] py-14 text-[11pt] leading-relaxed text-slate-900 shadow-sm ring-1 ring-slate-200 [font-family:Calibri,'Segoe_UI',sans-serif] [&_[data-guide-highlight]]:rounded [&_[data-guide-highlight]]:bg-amber-100 [&_[data-guide-highlight]]:ring-4 [&_[data-guide-highlight]]:ring-amber-100">
       {title && <h1 className="mb-8 border-b border-slate-200 pb-4 text-3xl font-semibold leading-tight">{title}</h1>}
       {!sections.length
         ? <p className="text-slate-500">There are no active sections to preview.</p>
@@ -243,6 +249,7 @@ function useRestoreDraft(path: string, historyPermission: string, previewPermiss
 }
 
 export function DocumentPreview({ path, archived, onClose }: { path: string; archived: boolean; onClose: () => void }) {
+  const [sectionVersionsOpen, setSectionVersionsOpen] = useState(false)
   const previewPath = path.replace(/\/sections$/, '/preview')
   const permission = `${documentPermission}.preview`
   const can = useDocsPermissions()
@@ -303,6 +310,7 @@ export function DocumentPreview({ path, archived, onClose }: { path: string; arc
     <PreviewDialog title="Document preview" onClose={() => { if (!busy) onClose() }} toolbar={<div className="space-y-2">
       <div className="flex flex-wrap items-center gap-3">
         <VersionPicker versions={versions} current={current} disabled={busy} onChange={(id) => {
+          setSectionVersionsOpen(false)
           setSelectedId(id)
           setReview(null)
           reviewing.reset()
@@ -320,6 +328,10 @@ export function DocumentPreview({ path, archived, onClose }: { path: string; arc
           onClick={() => restoring.confirm(live)}>
           Discard all draft changes
         </Button>}
+        <Button size="sm" variant="outline" className="ml-auto" disabled={busy || !current || !paper}
+          onClick={() => setSectionVersionsOpen(true)}>
+          View section versions
+        </Button>
       </div>
       <VersionNote version={current} />
       {!isDraft && (Boolean(historical.data?.changes?.length) || historical.data?.titleChanged) && (
@@ -359,6 +371,31 @@ export function DocumentPreview({ path, archived, onClose }: { path: string; arc
       <PreviewFeedback loading={draft.isLoading || historical.isLoading} error={draft.error ?? historical.error} />
       {paper && <PreviewPaper key={current?.id} title={paper.title} sections={rows}
         imagePermission={current?.status === 'Previous' ? documentHistory : permission} />}
+      <Dialog open={sectionVersionsOpen && Boolean(current && paper)} onOpenChange={setSectionVersionsOpen}>
+        <DialogContent className="max-h-[80dvh] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Section versions</DialogTitle>
+            <DialogDescription>{current?.label} ({current?.status})</DialogDescription>
+          </DialogHeader>
+          {paper?.sections.length ? (
+            <table className="w-full text-sm">
+              <thead className="border-b text-left text-muted-foreground">
+                <tr><th scope="col" className="pb-2">Section</th><th scope="col" className="pb-2 text-right">Version</th></tr>
+              </thead>
+              <tbody className="divide-y">
+                {paper.sections.map((section) => (
+                  <tr key={section._id}>
+                    <td className="break-words py-2 pr-3"><span className="mr-2 text-muted-foreground">{section.number}</span>{section.title}</td>
+                    <td className="whitespace-nowrap py-2 text-right">
+                      {section.versionLabel ?? 'Unavailable'}{section.draftSectionVersion && <span className="ml-1 text-muted-foreground">(Draft)</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <p className="text-sm text-muted-foreground">This version has no sections.</p>}
+        </DialogContent>
+      </Dialog>
     </PreviewDialog>
   )
 }

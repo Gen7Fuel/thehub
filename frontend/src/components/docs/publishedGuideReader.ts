@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { apiClient } from '@/api/core/clients'
 
+export const documentationUpdateWindow = 7 * 24 * 60 * 60 * 1000
+
 export interface GuideSummary {
   id: string
   title: string
@@ -10,14 +12,12 @@ export interface GuideSummary {
 
 export interface GuideContext {
   url: string
-  site?: string
 }
 
-export function useGuideIndex(pathname: string, userId: string | undefined, selectedSite?: string) {
+export function useGuideIndex(pathname: string, userId: string | undefined) {
   const path = pathname.replace(/\/+$/, '')
   const url = userId ? `${window.location.origin}${path || '/'}` : ''
-  const site = selectedSite || undefined
-  const key = url ? JSON.stringify([userId, url, site]) : ''
+  const key = url ? JSON.stringify([userId, url]) : ''
   const [result, setResult] = useState<{ key: string; guides: GuideSummary[] }>()
   useEffect(() => {
     if (!key) return
@@ -27,7 +27,7 @@ export function useGuideIndex(pathname: string, userId: string | undefined, sele
       const controller = new AbortController()
       active = controller
       void apiClient.get<GuideSummary[]>('/documentation-reader/guides', {
-        params: { url, site }, signal: controller.signal,
+        params: { url }, signal: controller.signal,
       }).then(({ data }) => {
         if (!controller.signal.aborted) setResult({ key, guides: data })
       }).catch(() => {
@@ -42,7 +42,7 @@ export function useGuideIndex(pathname: string, userId: string | undefined, sele
       window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
     }
-  }, [key, url, site])
+  }, [key, url])
 
-  return { key, context: { url, site }, guides: result?.key === key ? result.guides : [] }
+  return { key, context: { url }, guides: result?.key === key ? result.guides : [] }
 }

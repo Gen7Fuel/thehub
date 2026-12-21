@@ -41,14 +41,14 @@ function Options<T extends string | number>({ label, items, selected, partial = 
   )
 }
 
-function SectionAudience({ options, audience, onChange }: {
+function RoleUserAudience({ options, audience, onChange }: {
   options: VisibilityOptions
   audience: NonNullable<VisibilityRestriction['audienceRestriction']>
   onChange: (audience: NonNullable<VisibilityRestriction['audienceRestriction']>) => void
 }) {
   const legacyRoles = new Set(audience.roleIds ?? [])
-  const named = audience.userIds ?? []
   const users = options.users
+  const named = users.filter((user) => audience.userIds?.includes(user._id)).map((user) => user._id)
   const selected = audience.explicitUsers ? named : [...new Set([
     ...named,
     ...users.filter((user) => user.role && legacyRoles.has(user.role)).map((user) => user._id),
@@ -59,7 +59,7 @@ function SectionAudience({ options, audience, onChange }: {
   const representedRoles = roleIdsFor(selected)
   const selectedRoles = representedRoles.filter((id) => users.every((user) => user.role !== id || selected.includes(user._id)))
   const partialRoles = representedRoles.filter((id) => !selectedRoles.includes(id))
-  const inherits = !audience.explicitUsers && !legacyRoles.size && !named.length
+  const inherits = !audience.explicitUsers && !legacyRoles.size && !audience.userIds?.length
   const selectUsers = (userIds: string[]) => onChange({ explicitUsers: true, userIds, roleIds: roleIdsFor(userIds) })
 
   function selectRoles(next: string[]) {
@@ -75,7 +75,7 @@ function SectionAudience({ options, audience, onChange }: {
       <div className="flex flex-wrap items-center justify-between gap-1">
         <p className="text-sm text-muted-foreground">{inherits
           ? `Inheriting ${users.length} eligible users.`
-          : `${selected.length} users selected for this section.`}</p>
+          : `${selected.length} users selected.`}</p>
         <div className="flex gap-1">
           <Button type="button" variant="ghost" size="sm" disabled={!users.length} onClick={() => selectUsers(users.map((user) => user._id))}>
             Select all users
@@ -94,19 +94,21 @@ function SectionAudience({ options, audience, onChange }: {
   )
 }
 
-export function VisibilityPicker({ mode, value, onChange, permission, parentStationIds, sectionId }: {
+export function VisibilityPicker({ mode, value, onChange, permission, parentStationIds, sectionId, documentId, collectionId }: {
   mode: VisibilityMode
   value: VisibilityRestriction
   onChange: (value: VisibilityRestriction) => void
   permission: string
   parentStationIds?: string[]
   sectionId?: string
+  documentId?: string
+  collectionId?: string
 }) {
   const options = useQuery({
-    queryKey: ['docs', 'visibility-options', permission, sectionId],
+    queryKey: ['docs', 'visibility-options', permission, sectionId, documentId, collectionId],
     queryFn: async ({ signal }) => (await apiClient.get<VisibilityOptions>('/documentation/visibility-options', {
       signal, headers: docsHeaders(permission),
-      params: sectionId ? { sectionId } : undefined,
+      params: { sectionId, documentId, collectionId },
     })).data,
     staleTime: 60_000,
   })
@@ -126,9 +128,7 @@ export function VisibilityPicker({ mode, value, onChange, permission, parentStat
       <p className="text-sm text-muted-foreground">
         {mode === 'hubPermissions'
           ? 'Readers need any selected permission and must also meet the parent rules. Leave empty to inherit.'
-          : sectionId
-            ? 'Selecting a role adds its eligible users. Uncheck individual users to narrow the list.'
-            : 'Select the roles that can read this document. Leave empty to inherit.'}
+          : 'Selecting a role adds its eligible users. Uncheck individual users to narrow the list.'}
       </p>
       {mode === 'hubPermissions' ? <>
         {branches.length > 0 && <Options label="Whole branches"
@@ -146,24 +146,21 @@ export function VisibilityPicker({ mode, value, onChange, permission, parentStat
           return { id, label: label.replaceAll('.', ' › ') }
         })}
         selected={selectedPermissions} onChange={(ids) => onChange({ ...value, permissionIds: [...selectedBranches, ...ids] })} />}
-      </> : sectionId
-        ? <SectionAudience options={options.data} audience={audience} onChange={(audienceRestriction) => onChange({ ...value, audienceRestriction })} />
-        : <Options label="Roles" items={options.data.roles.map((role) => ({ id: role._id, label: role.name }))}
-          selected={audience.roleIds ?? []} onChange={(roleIds) => onChange({ ...value, audienceRestriction: { roleIds } })} />}
-      <div className="space-y-1 border-t pt-2">
+      </> : <RoleUserAudience options={options.data} audience={audience} onChange={(audienceRestriction) => onChange({ ...value, audienceRestriction })} />}
+      {!collectionId && <div className="space-y-1 border-t pt-2">
         <p className="text-sm text-muted-foreground">
           Station access is required alongside the reader rules above. Leave empty to {allowed ? 'inherit the parent stations' : 'use all active stores'}.
         </p>
         <Options label="Stations" items={stations.map((station) => ({ id: station._id, label: station.stationName }))}
           selected={value.stationIds ?? []} onChange={(stationIds) => onChange({ ...value, stationIds })} />
-      </div>
+      </div>}
     </div>
   )
 }
 
-export function visibilityFields(mode: VisibilityMode, value: VisibilityRestriction, rolesOnly = false) {
+export function visibilityFields(mode: VisibilityMode, value: VisibilityRestriction) {
   const stationIds = [...(value.stationIds ?? [])].sort()
   return mode === 'hubPermissions'
     ? { permissionIds: value.permissionIds ?? [], stationIds }
-    : { audienceRestriction: rolesOnly ? { roleIds: value.audienceRestriction?.roleIds ?? [] } : value.audienceRestriction ?? {}, stationIds }
+    : { audienceRestriction: value.audienceRestriction ?? {}, stationIds }
 }

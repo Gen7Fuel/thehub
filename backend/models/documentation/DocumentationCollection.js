@@ -6,8 +6,10 @@ const schema = new Schema({
   slug,
   sortOrder,
   defaultAudience: { type: audienceSchema, required: true, default: () => ({}) },
+  isHubGuide: { type: Boolean, required: true, default: false },
   archivedAt: { type: Date, default: null },
 }, options);
 
 schema.index({ slug: 1 }, { unique: true });
+schema.index({ isHubGuide: 1 }, { unique: true, partialFilterExpression: { isHubGuide: true } });
 module.exports = model('DocumentationCollection', schema);

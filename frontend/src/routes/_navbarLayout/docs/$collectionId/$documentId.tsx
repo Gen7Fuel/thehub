@@ -3,11 +3,12 @@ import { createFileRoute, Outlet, useNavigate, useParams } from '@tanstack/react
 import { useQueryClient } from '@tanstack/react-query'
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable'
-import { Plus } from 'lucide-react'
+import { FileUp, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { DocsAction, DocsEmpty, DocsPane } from '@/components/docs/DocsPane'
 import { SectionOutline } from '@/components/docs/DocsControls'
 import { CreateSectionDialog, DocsDocumentContext } from '@/components/docs/DocsSectionDialog'
+import { WordImportDialog } from '@/components/docs/WordImportDialog'
 import {
   collectionsPath, documentListPath, listKey, orderedSections, sectionListPath, sectionPermission, sectionRoute,
   useDocsList, useDocsPermissions, useDocsWrite, type Collection, type Document, type OutlineSection, type Section,
@@ -35,6 +36,7 @@ function DocumentWorkspace() {
   const cache = useQueryClient()
   const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
+  const [importing, setImporting] = useState(false)
   const collections = useDocsList<Collection>(collectionsPath, false).data ?? []
   const collection = collections.find((item) => item._id === collectionId)
   const document = useDocsList<Document>(documentListPath(collectionId), false).data?.find((item) => item._id === documentId)
@@ -106,8 +108,12 @@ function DocumentWorkspace() {
   return (
     <DocsDocumentContext.Provider value={{ collection, document, collections, outline, sectionsPath: path, readOnly }}>
       <DocsPane key={documentId} title="Sections" query={filter} onQuery={setFilter} actions={
-        canAdd && <DocsAction label="New section" icon={Plus} disabled={readOnly || !sections.isSuccess || write.isPending}
-          onClick={() => setCreating(true)} />
+        canAdd && <>
+          <DocsAction label="New section" icon={Plus} disabled={readOnly || !sections.isSuccess || write.isPending}
+            onClick={() => setCreating(true)} />
+          <DocsAction label="Import Word" icon={FileUp} disabled={readOnly || !sections.isSuccess || write.isPending}
+            onClick={() => setImporting(true)} />
+        </>
       }>
         {readOnly && <p className="px-2 py-1.5 text-xs text-muted-foreground">Archived workspace · read-only</p>}
         {sections.isLoading && <p role="status" className="p-3 text-sm text-muted-foreground">Loading…</p>}
@@ -124,6 +130,19 @@ function DocumentWorkspace() {
         </DndContext>
       </DocsPane>
       {selected ? <Outlet /> : <DocsEmpty>{sectionId && sections.isSuccess ? 'Section not found.' : 'Select a section to open the editor.'}</DocsEmpty>}
+      {importing && canAdd && !readOnly && <WordImportDialog path={path} onClose={() => setImporting(false)}
+        onImported={async (id) => {
+          await Promise.all([
+            cache.invalidateQueries({ queryKey: listKey(path), exact: true }),
+            cache.invalidateQueries({ queryKey: listKey(path.replace(/\/sections$/, '/preview')), exact: true }),
+            cache.invalidateQueries({ queryKey: listKey(documentListPath(collectionId)), exact: true }),
+            cache.invalidateQueries({ queryKey: ['docs', 'section-versions'] }),
+            cache.invalidateQueries({ queryKey: ['docs', 'copy-sources'] }),
+          ])
+          setImporting(false)
+          setFilter('')
+          openSection(id)
+        }} />}
       {creating && <CreateSectionDialog busy={write.isPending} onClose={() => setCreating(false)} onCreate={async (data) => {
         const result = await write.mutateAsync({ method: 'post', data })
         setCreating(false)

@@ -8,7 +8,6 @@ import { useAuth } from "@/context/AuthContext";
 import { BookOpen, HelpCircle, LogOut, Settings as SettingsIcon, LayoutDashboard, Home as HomeIcon, KeyRound, ExternalLink, Bell, Fuel } from 'lucide-react'
 import { useGuideIndex } from '@/components/docs/publishedGuideReader'
 import { DocumentationUpdateNotice } from '@/components/docs/DocumentationUpdateNotice'
-import { useOptionalSite } from '@/context/SiteContext'
 import { clearLocalDB } from "@/lib/orderRecIndexedDB";
 import { cn } from "@/lib/utils"
 import { NavbarMobileMenu, type MobileMenuItem, type MobileMenuState } from './navbarMobileMenu'
@@ -38,12 +37,10 @@ export default function Navbar() {
   const { user, refreshAuth, clearSession } = useAuth();
   const userId = user?.id;
   const location = useLocation();
-  const selectedSite = useOptionalSite()?.selectedSite || user?.location
-  const guideIndex = useGuideIndex(location.pathname, userId, selectedSite)
+  const guideIndex = useGuideIndex(location.pathname, userId)
   const documentationButton = useRef<HTMLButtonElement>(null)
   const navbarRef = useRef<HTMLDivElement>(null)
   const [openGuideKey, setOpenGuideKey] = useState('')
-  const hasGuide = guideIndex.guides.length > 0
   const guideLabel = guideIndex.guides.some((guide) => guide.hasUpdates) ? 'Documentation · Recent changes' : 'Documentation'
 
   const [showFuelTicker, setShowFuelTicker] = useState<boolean>(() => {
@@ -144,6 +141,7 @@ export default function Navbar() {
   const isCashRec = matchRoute({ to: '/cash-rec', fuzzy: true })
   const isFuelRec = matchRoute({ to: '/fuel-rec', fuzzy: true })
   const isDocs = matchRoute({ to: '/docs', fuzzy: true })
+  const isDocReader = matchRoute({ to: '/doc-reader' })
 
   // Returns the header text based on the current route
   const headerText = () => {
@@ -167,6 +165,7 @@ export default function Navbar() {
     if (isCashRec) return 'Cash Rec'
     if (isFuelRec) return 'Fuel Rec'
     if (isDocs) return 'Doc Manager'
+    if (isDocReader) return 'Doc Reader'
     return ''
   }
 
@@ -252,7 +251,6 @@ export default function Navbar() {
       key: 'published-guide',
       icon: BookOpen,
       label: guideLabel,
-      show: hasGuide,
       onSelect: () => setOpenGuideKey(guideIndex.key),
     },
     {
@@ -559,14 +557,14 @@ export default function Navbar() {
               )}
             </Button>
           )}
-          <Button variant="outline" size="icon" onClick={() => setIsHelpOpen(true)}>
+          {/* <Button variant="outline" size="icon" onClick={() => setIsHelpOpen(true)}>
             <HelpCircle className="h-5 w-5" />
-          </Button>
-          {hasGuide && <Button ref={documentationButton} variant="outline" size="icon" className="relative" title={guideLabel}
+          </Button> */}
+          <Button ref={documentationButton} variant="outline" size="icon" className="relative" title={guideLabel}
             aria-label={guideLabel} onClick={() => setOpenGuideKey(guideIndex.key)}>
             <BookOpen className="h-5 w-5" />
             {guideIndex.guides.some((guide) => guide.hasUpdates) && <span aria-hidden="true" className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-background" />}
-          </Button>}
+          </Button>
           {/* Dashboard button, shown if user has access */}
           {/* {access.module_dashboard && ( //markpoint */}
           {access?.dashboard?.value && (
@@ -609,9 +607,9 @@ export default function Navbar() {
         reading={openGuideKey === guideIndex.key}
         paused={isHelpOpen || mobileMenuState !== 'closed' || Boolean(forceLogoutMessage)}
         onRead={() => setOpenGuideKey(guideIndex.key)} />}
-      {hasGuide && openGuideKey && openGuideKey === guideIndex.key && (
+      {openGuideKey && openGuideKey === guideIndex.key && (
         <Suspense fallback={null}>
-          <PublishedGuideDialog key={openGuideKey} sessionKey={openGuideKey} guides={guideIndex.guides}
+          <PublishedGuideDialog key={openGuideKey} sessionKey={openGuideKey}
             context={guideIndex.context} onClose={() => setOpenGuideKey('')} />
         </Suspense>
       )}

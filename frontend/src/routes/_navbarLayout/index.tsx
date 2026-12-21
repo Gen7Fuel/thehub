@@ -3,6 +3,8 @@ import { useState, useEffect } from "react";
 import { createFileRoute, Link, useLocation } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { useAuth } from "@/context/AuthContext"
+import { apiClient } from "@/api/core/clients"
+import { documentationUpdateWindow } from "@/components/docs/publishedGuideReader"
 import { auditTrackerService } from "@/api/audit-tracker/audit-tracker.service"
 import { hasAuditTrackerAccess, hasAuditTrackerPermission } from "@/lib/auditTrackerPermissions"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -16,6 +18,7 @@ import {
   GraduationCap,
   Megaphone,
   FileText,
+  FileCog,
   Truck,
   Tags,
   Droplets,
@@ -71,6 +74,8 @@ function App() {
   const isDesktopOrTablet = useIsDesktopOrTablet();
   const isHome = useLocation({ select: (location) => location.pathname === "/" });
   const canViewMyIssues = hasAuditTrackerAccess(access) && hasAuditTrackerPermission(access, "myIssues");
+  const activityKey = isHome && access?.docReader?.value === true ? JSON.stringify([user?.id]) : ''
+  const [docActivity, setDocActivity] = useState<{ key: string; kind: 'New' | 'Updated' } | null>(null)
   const [issueCounts, setIssueCounts] = useState<{ pending: number; unread: number } | null>(null);
 
   useEffect(() => {
@@ -84,6 +89,37 @@ function App() {
       .catch(() => {});
     return () => controller.abort();
   }, [isHome, canViewMyIssues, user]);
+
+  useEffect(() => {
+    if (!activityKey) return
+    let active: AbortController | undefined
+    let expiry: number | undefined
+    const check = () => {
+      active?.abort()
+      const controller = new AbortController()
+      active = controller
+      void apiClient.get<{ kind: 'New' | 'Updated'; at: number } | null>('/documentation-reader/library/activity', {
+        signal: controller.signal,
+      }).then(({ data }) => {
+        if (controller.signal.aborted) return
+        window.clearTimeout(expiry)
+        setDocActivity(data ? { key: activityKey, kind: data.kind } : null)
+        if (data) {
+          const remaining = data.at + documentationUpdateWindow - Date.now()
+          if (remaining > 0) expiry = window.setTimeout(() => { setDocActivity(null); check() }, remaining)
+        }
+      }).catch(() => { if (!controller.signal.aborted) setDocActivity(null) })
+    }
+    check()
+    const interval = window.setInterval(check, 60_000)
+    window.addEventListener('focus', check)
+    return () => {
+      active?.abort()
+      window.clearTimeout(expiry)
+      window.clearInterval(interval)
+      window.removeEventListener('focus', check)
+    }
+  }, [activityKey])
 
   // Determine permissions and target route dynamically based on screen resolution
   const canShowFuelPricing = isDesktopOrTablet
@@ -319,15 +355,19 @@ function App() {
             </Section>
           )}
 
-          {/* SUPPORT - TEAL */}
-          {access?.support && (
+          {(access?.support || access?.docManager?.value === true || access?.docReader?.value === true) && (
             <Section
               title="Support"
-              accentColor="border-t-teal-500"
-              icon={<LifeBuoy className="w-5 h-5 text-teal-600" />}
+              accentColor="border-t-fuchsia-600"
+              icon={<LifeBuoy className="w-5 h-5 text-fuchsia-700" />}
             >
-              <NavButton to="/support/new" label="New Ticket" icon={MessageSquare} theme="teal" />
-              <NavButton to="/support/list" label="My Tickets" icon={FileText} theme="teal" />
+              {access?.support && <>
+                <NavButton to="/support/new" label="New Ticket" icon={MessageSquare} theme="fuchsia" />
+                <NavButton to="/support/list" label="My Tickets" icon={FileText} theme="fuchsia" />
+              </>}
+              {access?.docManager?.value === true && <NavButton to="/docs" label="Doc Manager" icon={FileCog} theme="fuchsia" />}
+              {access?.docReader?.value === true && <NavButton to="/doc-reader" label="Doc Reader" icon={FileText} theme="fuchsia"
+                activity={docActivity?.key === activityKey ? docActivity.kind : undefined} />}
             </Section>
           )}
 
@@ -343,12 +383,6 @@ function App() {
             </Section>
           )}
 
-          {access?.docManager?.value === true && (
-            <Section title="Doc Manager" accentColor="border-t-blue-500" icon={<FileText className="w-5 h-5 text-blue-600" />}>
-              <NavButton to="/docs" label="Doc Manager" icon={FileText} theme="blue" />
-            </Section>
-          )}
-
         </div>
       </div>
     </div>
@@ -361,10 +395,11 @@ interface NavButtonProps {
   icon: React.ComponentType<LucideProps>;
   search?: Record<string, any>;
   badge?: number;
-  theme: 'emerald' | 'blue' | 'amber' | 'indigo' | 'violet' | 'rose' | 'slate' | 'sky' | 'teal';
+  activity?: 'New' | 'Updated';
+  theme: 'emerald' | 'blue' | 'amber' | 'indigo' | 'violet' | 'rose' | 'slate' | 'sky' | 'teal' | 'fuchsia';
 }
 
-function NavButton({ to, label, icon: Icon, search, theme, badge }: NavButtonProps) {
+function NavButton({ to, label, icon: Icon, search, theme, badge, activity }: NavButtonProps) {
   const themeClasses = {
     emerald: "bg-emerald-50 text-emerald-700 border-emerald-100 hover:border-emerald-500 hover:bg-emerald-100",
     blue: "bg-blue-50 text-blue-700 border-blue-100 hover:border-blue-500 hover:bg-blue-100",
@@ -375,6 +410,7 @@ function NavButton({ to, label, icon: Icon, search, theme, badge }: NavButtonPro
     slate: "bg-slate-50 text-slate-700 border-slate-100 hover:border-slate-500 hover:bg-slate-100",
     sky: "bg-sky-50 text-sky-700 border-sky-100 hover:border-sky-500 hover:bg-sky-100",
     teal: "bg-teal-50 text-teal-700 border-teal-100 hover:border-teal-500 hover:bg-teal-100",
+    fuchsia: "bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200 hover:border-fuchsia-500 hover:bg-fuchsia-100",
   };
   
   return (
@@ -398,6 +434,8 @@ function NavButton({ to, label, icon: Icon, search, theme, badge }: NavButtonPro
             {badge > 0 ? badge : null}
           </span>
         )}
+        {activity && <span role="img" aria-label={activity === 'New' ? 'New documentation' : 'Updated documentation'}
+          className={`absolute right-2 top-2 size-3 rounded-full border border-black/25 ring-2 ring-white ${activity === 'New' ? 'bg-emerald-500' : 'bg-amber-400'}`} />}
         <div className="p-2 rounded-xl bg-white/80 shadow-sm group-hover:shadow-md transition-all">
           <Icon size={24} className="stroke-[2.5px]" />
         </div>

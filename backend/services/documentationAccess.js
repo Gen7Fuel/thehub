@@ -59,7 +59,7 @@ function documentationAccess(user) {
   return {
     paths,
     document: (collection, document) => (
-      (document.visibilityMode === 'hubPermissions' || audienceIncludes(collection.defaultAudience, user))
+      (collection.isHubGuide || audienceIncludes(collection.defaultAudience, user))
       && matches(document, document, [])
     ),
     section: (document, record, ancestors = [document]) => matches(document, record, ancestors),

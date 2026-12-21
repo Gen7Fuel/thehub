@@ -59,6 +59,10 @@ async function downloadDocumentationImage(imageId) {
   }
 }
 
+async function deleteDocumentationImage(imageId) {
+  if (IMAGE_ID.test(imageId)) await imageBlob(imageId).deleteIfExists();
+}
+
 async function isPendingImageFor(imageId, sectionId, userId) {
   if (!IMAGE_ID.test(imageId)) return false;
   try {
@@ -70,4 +74,4 @@ async function isPendingImageFor(imageId, sectionId, userId) {
   }
 }
 
-module.exports = { IMAGE_LIMIT, CONTENT_TYPE, uploadDocumentationImage, downloadDocumentationImage, isPendingImageFor };
+module.exports = { IMAGE_LIMIT, CONTENT_TYPE, uploadDocumentationImage, downloadDocumentationImage, deleteDocumentationImage, isPendingImageFor };

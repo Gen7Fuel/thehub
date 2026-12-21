@@ -42,7 +42,7 @@ function revisionLabel(number) {
     letters = String.fromCharCode(65 + number % 26) + letters;
     number = Math.floor(number / 26);
   }
-  return `REV-${letters}`;
+  return `VER-${letters}`;
 }
 
 function copyAudience(record) {
@@ -243,9 +243,34 @@ async function sectionTimeline(chain, sectionId) {
 }
 
 function previewRows(rows) {
-  return rows.map(({ sectionId, parentSectionId, title, number, bodyJson }) => ({
+  return rows.map(({ sectionId, parentSectionId, title, number, bodyJson, sectionRevisionNumber, draftSectionVersion }) => ({
     _id: String(sectionId), parentSectionId, title, number, bodyJson,
+    ...(sectionRevisionNumber ? { versionLabel: revisionLabel(sectionRevisionNumber), draftSectionVersion } : {}),
   }));
+}
+
+function draftSectionVersionFor(section, previous, live) {
+  const unchanged = previous?.contentHash === section.contentHash && String(previous.revisionId) === String(live?._id);
+  return { unchanged, number: unchanged ? previous.number : (previous?.number ?? 0) + 1 };
+}
+
+async function previewDraftRows(rows, chain) {
+  const { latest } = await sectionTimeline(chain);
+  return previewRows(rows.map((row) => {
+    const version = draftSectionVersionFor(row, latest.get(row.sectionId), chain[0]);
+    return { ...row, sectionRevisionNumber: version.number, draftSectionVersion: !version.unchanged };
+  }));
+}
+
+async function previewPublishedDocumentRows(document, revision, rows) {
+  if (rows.every((row) => row.sectionRevisionNumber)) return previewRows(rows);
+  const chain = await publishedChain(document, true);
+  const index = chain.findIndex((item) => String(item._id) === String(revision._id));
+  if (index < 0) fail(404, 'Published revision not found.');
+  const { latest } = await sectionTimeline(chain.slice(index));
+  return previewRows(rows.map((row) => ({
+    ...row, sectionRevisionNumber: row.sectionRevisionNumber ?? latest.get(String(row.sectionId))?.number,
+  })));
 }
 
 function sectionBranch(rows, sectionId) {
@@ -259,13 +284,14 @@ function sectionBranch(rows, sectionId) {
 }
 
 async function documentPreview(document, includePrevious) {
-  const [draft, chain] = await Promise.all([draftSnapshot(document), publishedChain(document, includePrevious)]);
+  const [draft, chain] = await Promise.all([draftSnapshot(document), publishedChain(document, true)]);
   const live = chain[0];
   const isDraft = !live || draft.contentHash !== live.contentHash;
   const number = (live?.revisionNumber ?? 0) + 1;
-  const versions = chain.map((revision, index) => revisionSummary(revision, index ? 'Previous' : 'Live'));
+  const versions = (includePrevious ? chain : chain.slice(0, 1))
+    .map((revision, index) => revisionSummary(revision, index ? 'Previous' : 'Live'));
   if (isDraft) versions.unshift({ id: 'draft', number, label: revisionLabel(number), status: 'Draft' });
-  return { title: draft.title, sections: previewRows(draft.sections), versions };
+  return { title: draft.title, sections: isDraft ? await previewDraftRows(draft.sections, chain) : previewRows(draft.sections), versions };
 }
 
 async function sectionVersions(document, sectionId, includePrevious) {
@@ -313,7 +339,7 @@ async function review(document, userId) {
   }, reviewSecret(), { algorithm: 'HS256', audience: tokenAudience, subject: String(userId), expiresIn: '20m' });
   return {
     token, label: revisionLabel((live?.revisionNumber ?? 0) + 1), titleChanged, changes,
-    title: draft.title, sections: previewRows(draft.sections),
+    title: draft.title, sections: await previewDraftRows(draft.sections, await publishedChain(document, true)),
   };
 }
 
@@ -350,8 +376,7 @@ async function publish(document, userId, token, revisionNote) {
   const candidates = [];
   const manifest = draft.sections.map(({ title, bodyJson, ...section }) => {
     const previous = latest.get(section.sectionId);
-    const unchanged = previous?.contentHash === section.contentHash && String(previous.revisionId) === String(live?._id);
-    const sectionRevisionNumber = unchanged ? previous.number : (previous?.number ?? 0) + 1;
+    const { unchanged, number: sectionRevisionNumber } = draftSectionVersionFor(section, previous, live);
     let sectionVersionId = unchanged ? previous.sectionVersionId : undefined;
     if (!sectionVersionId) {
       sectionVersionId = new Types.ObjectId(hash([section.sectionId, sectionRevisionNumber, section.contentHash]).slice(0, 24));
@@ -454,6 +479,7 @@ async function restoreSection(section, revision) {
 }
 
 module.exports = {
+  previewPublishedDocumentRows,
   withDocumentationWrite, documentPreview, sectionVersions, publishedChain, revisionSections, revisionSummary, previewRows, sectionBranch,
   review, publish, snapshot, sectionChanges, revisionLabel, hydrateRevisionSections, restoreDocument, restoreSection, finishDocumentRestore,
   flagDocumentDrafts, flagSectionDrafts,

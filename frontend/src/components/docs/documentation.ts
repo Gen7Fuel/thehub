@@ -61,7 +61,7 @@ export function useDocsWrite(path: string) {
     },
     onSuccess: async (_, { data, id }) => {
       await cache.invalidateQueries({ queryKey: listKey(path), exact: true })
-      if (data && ['visibilityMode', 'permissionIds', 'audienceRestriction'].some((key) => Object.hasOwn(data, key))) {
+      if (data && ['visibilityMode', 'permissionIds', 'audienceRestriction', 'defaultAudience', 'isHubGuide'].some((key) => Object.hasOwn(data, key))) {
         await cache.invalidateQueries({ queryKey: ['docs', 'visibility-options'] })
       }
       if (path.endsWith('/sections')) {
@@ -79,7 +79,10 @@ export function useDocsWrite(path: string) {
   })
 }
 
-export interface Collection { _id: string; name: string; archivedAt: string | null }
+export interface Collection {
+  _id: string; name: string; archivedAt: string | null; isHubGuide?: boolean
+  defaultAudience?: VisibilityRestriction['audienceRestriction']
+}
 export type VisibilityMode = 'hubPermissions' | 'rolesAndUsers'
 export interface VisibilityRestriction {
   permissionIds?: number[]

@@ -2,16 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObj
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { GuideSummary } from './publishedGuideReader'
+import { documentationUpdateWindow, type GuideSummary } from './publishedGuideReader'
 
 const maxWidth = 320
 const gutter = 12
-const updateWindow = 24 * 60 * 60 * 1000
 
 function readAcknowledgments(key: string): Record<string, number> {
   try {
     const entries = JSON.parse(window.localStorage.getItem(key) ?? '{}')
-    const cutoff = Date.now() - updateWindow
+    const cutoff = Date.now() - documentationUpdateWindow
     return Object.fromEntries(Object.entries(entries ?? {}).filter(([, time]) => (
       typeof time === 'number' && time > cutoff
     ))) as Record<string, number>
@@ -51,7 +50,7 @@ export function DocumentationUpdateNotice({ anchor, navbar, guides, userId, page
   const acknowledge = useCallback(() => {
     if (!updates.length) return
     const next = readAcknowledgments(storageKey)
-    const cutoff = Date.now() - updateWindow
+    const cutoff = Date.now() - documentationUpdateWindow
     for (const [key, time] of Object.entries(acknowledged)) {
       if (time > cutoff) next[key] = Math.max(next[key] ?? 0, time)
     }

@@ -1,13 +1,14 @@
 const express = require('express');
 const multer = require('multer');
 const { pipeline } = require('node:stream/promises');
-const { isObjectIdOrHexString } = require('mongoose');
+const { isObjectIdOrHexString, Types } = require('mongoose');
 const Collection = require('../models/documentation/DocumentationCollection');
 const Document = require('../models/documentation/DocumentationDocument');
 const Section = require('../models/documentation/DocumentationSection');
 const Revision = require('../models/documentation/DocumentationRevision');
 const RevisionSection = require('../models/documentation/DocumentationRevisionSection');
 const revisions = require('../services/documentationRevisions');
+const { WORD_UPLOAD_LIMIT, convertWordDocument } = require('../services/documentationWordPreview');
 const Role = require('../models/Role');
 const User = require('../models/User');
 const Location = require('../models/Location');
@@ -16,7 +17,7 @@ const { documentationPermissionPaths, audienceIncludes, permissionScope } = requ
 const { createHash, randomUUID } = require('node:crypto');
 const { logChange } = require('../middleware/changeLogger');
 const {
-  IMAGE_LIMIT, CONTENT_TYPE, uploadDocumentationImage, downloadDocumentationImage, isPendingImageFor,
+  IMAGE_LIMIT, CONTENT_TYPE, uploadDocumentationImage, downloadDocumentationImage, deleteDocumentationImage, isPendingImageFor,
 } = require('../services/documentationImages');
 const { hasEffectiveAccess } = require('../middleware/authMiddleware');
 const { getPermissionMap } = require('../utils/permissionStore');
@@ -39,8 +40,10 @@ const sectionHistoryPermission = `${sectionPermission}.preview.viewPreviousVersi
 const activeStores = { type: 'store', active: { $ne: false }, isActive: { $ne: false }, archivedAt: null };
 const visibilityFields = ['visibilityMode', 'permissionIds', 'audienceRestriction', 'stationIds'];
 const hasVisibilityFields = (fields) => visibilityFields.some((key) => Object.hasOwn(fields, key));
+const visibilityModeFor = (collection) => collection.isHubGuide ? 'hubPermissions' : 'rolesAndUsers';
 // Busboy reports the limit as soon as it reaches this byte count.
 const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: IMAGE_LIMIT + 1, files: 1 } }).single('image');
+const wordUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: WORD_UPLOAD_LIMIT + 1, files: 1, fields: 0 } }).single('document');
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -61,6 +64,9 @@ function handle(action) {
     .then(() => action(req, res, next))
     .catch((error) => {
       if (error.status) return res.status(error.status).json({ message: error.message });
+      if (error.code === 11000 && error.keyPattern?.isHubGuide) {
+        return res.status(409).json({ message: 'Clear the Hub User Guide setting on the current collection first.' });
+      }
       if (error.code === 11000 || error.name === 'VersionError') {
         return res.status(409).json({ message: 'The slug already exists or the record changed. Reload and try again.' });
       }
@@ -101,33 +107,44 @@ router.use(permit('docManager'), (req, res, next) => {
 });
 
 router.get('/visibility-options', handle(async (req, res) => {
-  const sectionId = req.query.sectionId;
+  const { sectionId, documentId, collectionId } = req.query;
   const isSection = sectionId !== undefined;
-  assertPermission(req, isSection ? sectionVisibility : documentVisibility);
+  const isCollection = collectionId !== undefined;
+  assertPermission(req, isSection ? sectionVisibility : isCollection ? `${collectionPermission}.edit` : documentVisibility);
   let ancestors;
   let collection;
   let document;
+  for (const id of [sectionId, documentId, collectionId]) {
+    if (id !== undefined && (typeof id !== 'string' || !isObjectIdOrHexString(id))) fail(400, 'Invalid documentation ID.');
+  }
+  if ([sectionId, documentId, collectionId].filter((id) => id !== undefined).length > 1) {
+    fail(400, 'Choose one visibility scope.');
+  }
   if (isSection) {
-    if (typeof sectionId !== 'string' || !isObjectIdOrHexString(sectionId)) fail(400, 'Invalid section ID.');
     const section = await activeRecord(Section, { _id: sectionId });
     document = await activeRecord(Document, { _id: section.documentId });
     collection = await activeRecord(Collection, { _id: document.collectionId });
     ancestors = await visibilityAncestors(document, section.parentSectionId);
+  } else if (documentId !== undefined) {
+    document = await activeRecord(Document, { _id: documentId });
+    collection = await activeRecord(Collection, { _id: document.collectionId });
+  } else if (isCollection) {
+    collection = await activeRecord(Collection, { _id: collectionId });
   }
   const paths = documentationPermissionPaths();
   const { allowed: scopedPermissions, heads } = permissionScope(paths, ancestors ?? []);
   const branches = heads.size > 1 ? [...heads] : [];
-  const roleMode = isSection && document.visibilityMode !== 'hubPermissions';
+  const roleMode = !document || visibilityModeFor(collection) === 'rolesAndUsers';
   const [roles, users, stations] = await Promise.all([
     Role.find({}, 'role_name').sort({ role_name: 1 }).lean(),
-    roleMode ? eligibleAudienceUsers(collection, ancestors) : [],
+    roleMode ? eligibleAudienceUsers(isCollection ? undefined : collection, ancestors) : [],
     Location.find(activeStores, 'stationName').sort({ stationName: 1 }).lean(),
   ]);
   const userRoles = new Set(users.map((user) => String(user.role)));
   res.json({
     permissions: [...scopedPermissions].map((id) => ({ path: paths.get(id), id })).sort((a, b) => a.path.localeCompare(b.path)),
     permissionBranches: branches.map((id) => ({ path: paths.get(id), id })),
-    roles: roles.filter((role) => !isSection || userRoles.has(String(role._id)))
+    roles: roles.filter((role) => userRoles.has(String(role._id)))
       .map((role) => ({ _id: role._id, name: role.role_name })),
     users,
     stations,
@@ -190,6 +207,7 @@ async function loadDocument(req, res, next, holdsLock = false) {
     };
     document = holdsLock ? await resume() : await revisions.withDocumentationWrite(filter.collectionId, resume);
   }
+  document.visibilityMode = visibilityModeFor(req.documentationCollection);
   req.documentationDocument = document;
   next();
 }
@@ -240,7 +258,7 @@ function validateVisibility(fields, record) {
     if (!Object.hasOwn(fields, key) || fields[key] === undefined) continue;
     const audience = fields[key];
     if (!audience || typeof audience !== 'object' || Array.isArray(audience)
-      || Object.entries(audience).some(([field, ids]) => field === 'explicitUsers' && key === 'audienceRestriction'
+      || Object.entries(audience).some(([field, ids]) => field === 'explicitUsers'
         ? typeof ids !== 'boolean'
         : !['roleIds', 'userIds'].includes(field) || !Array.isArray(ids)
           || !ids.every((id) => typeof id === 'string' && isObjectIdOrHexString(id)))) {
@@ -263,10 +281,10 @@ async function visibilityAncestors(document, parentId) {
   return [document, ...ancestors.reverse()];
 }
 
-async function eligibleAudienceUsers(collection, ancestors) {
+async function eligibleAudienceUsers(collection, ancestors = []) {
   const users = await User.find({ is_active: { $ne: false } }, 'firstName lastName role')
     .sort({ firstName: 1, lastName: 1, _id: 1 }).lean();
-  return users.filter((user) => audienceIncludes(collection.defaultAudience, user)
+  return users.filter((user) => (collection?.isHubGuide || audienceIncludes(collection?.defaultAudience, user))
     && ancestors.every((item) => audienceIncludes(item.audienceRestriction, user)));
 }
 
@@ -281,21 +299,27 @@ async function validateSectionVisibility(fields, collection, document, parentId,
       fail(400, 'Choose permissions below the parent permission branches.');
     }
   }
-  const audience = fields.audienceRestriction;
+  if (fields.audienceRestriction && document.visibilityMode === 'hubPermissions') {
+    const { explicitUsers, roleIds, userIds } = fields.audienceRestriction;
+    if (explicitUsers || roleIds?.length || userIds?.length) fail(400, 'This document uses Hub permissions.');
+  }
+  if (Object.hasOwn(fields, 'audienceRestriction')) {
+    fields.audienceRestriction = await normalizeAudience(fields.audienceRestriction, collection, ancestors, current?.audienceRestriction);
+  }
+}
+
+async function normalizeAudience(audience, collection, ancestors, prior) {
   if (!audience) return;
   const roles = new Set((audience.roleIds ?? []).map((id) => id.toLowerCase()));
   const selected = new Set((audience.userIds ?? []).map((id) => id.toLowerCase()));
   if (!audience.explicitUsers && !roles.size && !selected.size) {
-    fields.audienceRestriction = undefined;
     return;
   }
-  // Keep an untouched legacy role/user rule intact. New section audiences enumerate eligible users.
-  const prior = current?.audienceRestriction;
+  // Keep untouched legacy rules intact. New audiences enumerate eligible users.
   if (!audience.explicitUsers && prior && !prior.explicitUsers
     && roles.size === prior.roleIds?.length && prior.roleIds.every((id) => roles.has(String(id)))
-    && selected.size === prior.userIds?.length && prior.userIds.every((id) => selected.has(String(id)))) return;
+    && selected.size === prior.userIds?.length && prior.userIds.every((id) => selected.has(String(id)))) return audience;
 
-  if (document.visibilityMode === 'hubPermissions') fail(400, 'This document uses Hub permissions.');
   const eligible = await eligibleAudienceUsers(collection, ancestors);
   const available = new Map(eligible.map((user) => [String(user._id), user]));
   const eligibleRoles = new Set(eligible.map((user) => String(user.role)));
@@ -305,7 +329,7 @@ async function validateSectionVisibility(fields, collection, document, parentId,
   if (!audience.explicitUsers) {
     for (const user of eligible) if (roles.has(String(user.role))) selected.add(String(user._id));
   }
-  fields.audienceRestriction = {
+  return {
     explicitUsers: true,
     userIds: [...selected],
     roleIds: [...new Set([...selected].map((id) => available.get(id).role).filter(Boolean).map(String))],
@@ -396,9 +420,9 @@ function editable(body, fields) {
 }
 
 function auditState(record) {
-  const { name, title, slug, defaultAudience, visibilityMode, permissionIds, audienceRestriction,
+  const { name, title, slug, defaultAudience, isHubGuide, visibilityMode, permissionIds, audienceRestriction,
     applicablePageLink, archivedAt, sortOrder, parentSectionId, bodyJson, stationIds } = record;
-  return { name, title, slug, defaultAudience, visibilityMode, permissionIds, audienceRestriction,
+  return { name, title, slug, defaultAudience, isHubGuide, visibilityMode, permissionIds, audienceRestriction,
     applicablePageLink, archivedAt, sortOrder, parentSectionId, stationIds,
     contentHash: bodyJson && createHash('sha256').update(JSON.stringify(bodyJson)).digest('hex'),
   };
@@ -428,9 +452,36 @@ async function update(record, req, res, fields, kind, visibilityPermission) {
     assertPermission(req, visibilityPermission);
   }
   validateVisibility(values, record);
+  if (kind === 'Collection' && Object.hasOwn(values, 'isHubGuide')) {
+    if (typeof values.isHubGuide !== 'boolean') fail(400, 'Hub User Guide must be true or false.');
+    if (values.isHubGuide && !record.isHubGuide) {
+      await Collection.init();
+      if (await Collection.exists({ isHubGuide: true, _id: { $ne: record._id } })) {
+        fail(409, 'Clear the Hub User Guide setting on the current collection first.');
+      }
+      if (await Document.exists({ collectionId: record._id, visibilityMode: { $ne: 'hubPermissions' } })) {
+        fail(409, 'Choose an empty collection or one whose documents already use Hub permissions.');
+      }
+    }
+  }
+  if (kind === 'Collection' && Object.hasOwn(values, 'defaultAudience')) {
+    if (values.isHubGuide ?? record.isHubGuide) fail(400, 'The Hub User Guide has no collection audience.');
+    values.defaultAudience = await normalizeAudience(values.defaultAudience, undefined, [], record.defaultAudience) ?? {};
+  }
   if (kind === 'Document') {
-    if (values.audienceRestriction?.userIds?.length || values.audienceRestriction?.explicitUsers) {
-      fail(400, 'Document audiences can select roles only.');
+    const mode = visibilityModeFor(req.documentationCollection);
+    if (Object.hasOwn(values, 'visibilityMode') && values.visibilityMode !== mode) {
+      fail(400, mode === 'hubPermissions' ? 'Documents in the Hub User Guide must use Hub permissions.'
+        : 'Documents outside the Hub User Guide must use Roles and users.');
+    }
+    if (mode === 'rolesAndUsers' && values.permissionIds?.length) fail(400, 'Hub permissions are available only in the Hub User Guide.');
+    if (Object.hasOwn(values, 'audienceRestriction')) {
+      const audience = values.audienceRestriction;
+      if ((values.visibilityMode ?? record.visibilityMode) === 'hubPermissions'
+        && (audience?.explicitUsers || audience?.roleIds?.length || audience?.userIds?.length)) {
+        fail(400, 'This document uses Hub permissions.');
+      }
+      values.audienceRestriction = await normalizeAudience(audience, req.documentationCollection, [], record.audienceRestriction);
     }
     await validateStationRestriction(values, record);
   }
@@ -523,6 +574,7 @@ router.get(collections, permit(collectionPermission), handle(async (req, res) =>
 router.post(collections, permit(`${collectionPermission}.add`), handle(async (req, res) => {
   const fields = editable(req.body, collectionFields);
   validateVisibility(fields);
+  if (Object.hasOwn(fields, 'defaultAudience')) fields.defaultAudience = await normalizeAudience(fields.defaultAudience) ?? {};
   const collection = await createOrdered(Collection, {}, fields, 'name');
   await audit(req, 'Collection', 'create', collection, undefined, 201);
   res.status(201).json(collection);
@@ -532,9 +584,9 @@ router.patch(`${collections}/order`, permit(`${collectionPermission}.edit`),
 
 router.use(`${collections}/:collectionId`, permit(collectionPermission), handle(loadCollection));
 router.get(`${collections}/:collectionId`, (req, res) => res.json(req.documentationCollection));
-router.patch(`${collections}/:collectionId`, permit(`${collectionPermission}.edit`), handle((req, res) => {
+router.patch(`${collections}/:collectionId`, permit(`${collectionPermission}.edit`), locked((req, res) => {
   requireActive(req.documentationCollection);
-  return update(req.documentationCollection, req, res, collectionFields, 'Collection');
+  return update(req.documentationCollection, req, res, [...collectionFields, 'isHubGuide'], 'Collection');
 }));
 router.delete(`${collections}/:collectionId`, permit(`${collectionPermission}.archive`), locked((req, res) => {
   requireActive(req.documentationCollection);
@@ -545,12 +597,14 @@ router.post(`${collections}/:collectionId/restore`, permit(`${collectionPermissi
 
 router.get(documents, permit(documentPermission), handle(async (req, res) => {
   const items = await listOrdered(Document, { collectionId: req.documentationCollection.id }, 'title');
-  res.json(await revisions.flagDocumentDrafts(items));
+  const visibilityMode = visibilityModeFor(req.documentationCollection);
+  res.json((await revisions.flagDocumentDrafts(items)).map((item) => ({ ...item, visibilityMode })));
 }));
 
-router.post(documents, permit(`${documentPermission}.add`), handle(async (req, res) => {
+router.post(documents, permit(`${documentPermission}.add`), locked(async (req, res) => {
   requireActive(req.documentationCollection);
   const fields = editable(req.body, documentCreateFields);
+  fields.visibilityMode = visibilityModeFor(req.documentationCollection);
   const document = await createOrdered(Document, { collectionId: req.documentationCollection.id }, fields, 'title');
   await audit(req, 'Document', 'create', document, undefined, 201);
   res.status(201).json(document);
@@ -617,6 +671,77 @@ router.use(sections, permit(sectionPermission), handle((req, res, next) => {
     requireActive(req.documentationCollection, req.documentationDocument);
   }
   next();
+}));
+
+function receiveWord(req, res, next) {
+  wordUpload(req, res, (error) => {
+    if (error?.code === 'LIMIT_FILE_SIZE' || req.file?.size > WORD_UPLOAD_LIMIT) {
+      return res.status(413).json({ message: 'Word files must be 10 MiB or smaller.' });
+    }
+    if (error || !req.file || !/\.docx$/i.test(req.file.originalname)) {
+      return res.status(400).json({ message: 'Select one .docx file.' });
+    }
+    next();
+  });
+}
+
+router.post(`${sections}/word-preview`, permit(`${sectionPermission}.add`), receiveWord, handle(async (req, res) => {
+  res.json(await convertWordDocument(req.file.buffer, req.documentationDocument.title));
+}));
+
+router.post(`${sections}/word-import`, permit(`${sectionPermission}.add`), receiveWord, locked(async (req, res) => {
+  requireActive(req.documentationCollection, req.documentationDocument);
+  const { importId } = req.query;
+  if (typeof importId !== 'string' || !/^[0-9a-f-]{36}$/i.test(importId)) fail(400, 'A valid Word import ID is required.');
+  const documentId = req.documentationDocument.id;
+  const { sections: proposed, images, warnings } = await convertWordDocument(req.file.buffer, req.documentationDocument.title, true);
+  if (proposed.length > 500) fail(400, 'A Word import can contain up to 500 sections.');
+  const fingerprint = createHash('sha256').update(documentId).update(importId).update(req.file.buffer).digest('hex');
+  let rootOrder = await nextSectionOrder(documentId, null);
+  const parents = [];
+  const records = proposed.map((row, index) => {
+    const _id = new Types.ObjectId(createHash('sha256').update(`${fingerprint}:${index}`).digest('hex').slice(0, 24));
+    const parentSectionId = parents[row.depth - 1] ?? null;
+    parents[row.depth] = _id;
+    return {
+      _id, documentId, parentSectionId, title: row.title,
+      sortOrder: parentSectionId ? Number(row.number.split('.').at(-1)) - 1 : rootOrder++,
+      bodyJson: row.bodyJson.content.length ? row.bodyJson : { type: 'doc', content: [{ type: 'paragraph' }] },
+    };
+  });
+  const ids = records.map((record) => record._id);
+  const existing = await Section.countDocuments({ documentId, _id: { $in: ids } });
+  if (existing === ids.length) return res.json({ firstSectionId: ids[0], count: ids.length, warnings });
+  if (existing) fail(409, 'This import was partially saved. Review the draft before importing again.');
+
+  const uploaded = [];
+  let inserting = false;
+  try {
+    for (const record of records) {
+      const pending = [...record.bodyJson.content];
+      while (pending.length) {
+        const node = pending.pop();
+        if (node.type === 'wordImage') {
+          const imageId = await uploadDocumentationImage(images[node.attrs.index], record._id, req.user._id);
+          uploaded.push(imageId);
+          node.type = 'documentationImage';
+          node.attrs = { imageId, alt: node.attrs.alt };
+        }
+        if (node.content) pending.push(...node.content);
+      }
+      await new Section(record).validate();
+    }
+    inserting = true;
+    await Section.insertMany(records, { ordered: true });
+  } catch (error) {
+    if (inserting) await Section.deleteMany({ documentId, _id: { $in: ids } });
+    await Promise.allSettled(uploaded.map((imageId) => deleteDocumentationImage(imageId)));
+    throw error;
+  }
+  await audit(req, 'Section', 'create', null, undefined, 201, {
+    resourceId: ids[0], resourceIds: ids, message: `Imported ${ids.length} sections from Word.`,
+  });
+  res.status(201).json({ firstSectionId: ids[0], count: ids.length, warnings });
 }));
 
 router.post(`${sections}/:sectionId/images`, permit(`${sectionPermission}.edit`),
@@ -720,7 +845,8 @@ async function historicalPreview(req, res, historyPermission, sectionId) {
     ? await Revision.findOne({ _id: revision._id, documentId: req.documentationDocument._id }).select('changes').lean()
     : revision;
   res.json({
-    title: revision.title, sections: revisions.previewRows(selected),
+    title: revision.title, sections: sectionId ? revisions.previewRows(selected)
+      : await revisions.previewPublishedDocumentRows(req.documentationDocument, revision, selected),
     ...(!sectionId ? { changes: metadata?.changes ?? [], titleChanged: revision.titleChanged } : {}),
   });
 }

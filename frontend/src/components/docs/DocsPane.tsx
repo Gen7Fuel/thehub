@@ -58,7 +58,7 @@ export function DocsEmpty({ children }: { children: ReactNode }) {
 type ListItem = Collection | Document
 const itemLabel = (item: ListItem) => 'name' in item ? item.name : item.title
 
-export function DocsItemPane({ kind, path, items, selectedId, loading, loadError, readOnly = false, onOpen, onPreview }: {
+export function DocsItemPane({ kind, path, items, selectedId, loading, loadError, readOnly = false, hubGuide = false, onOpen, onPreview }: {
   kind: 'collection' | 'document'
   path: string
   items: ListItem[]
@@ -66,12 +66,13 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
   loading: boolean
   loadError?: string
   readOnly?: boolean
+  hubGuide?: boolean
   onOpen: (id: string) => void
   onPreview?: (id: string) => void
 }) {
   const [search, setSearch] = useState('')
   const [manage, setManage] = useState(false)
-  const [form, setForm] = useState<{ id?: string; name: string; link: string; mode: VisibilityMode; visibility: VisibilityRestriction } | null>(null)
+  const [form, setForm] = useState<{ id?: string; name: string; link: string; visibility: VisibilityRestriction; isHubGuide?: boolean } | null>(null)
   const [error, setError] = useState('')
   const cache = useQueryClient()
   const write = useDocsWrite(path)
@@ -81,7 +82,9 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
   const canEdit = !readOnly && can(`${permission}.edit`)
   const canArchive = !readOnly && can(`${permission}.archive`)
   const canEditVisibility = kind === 'document' && !readOnly && can(documentVisibility)
+  const mode: VisibilityMode = hubGuide ? 'hubPermissions' : 'rolesAndUsers'
   const selected = items.find((item) => item._id === selectedId)
+  const otherHubGuide = kind === 'collection' && items.some((item) => 'name' in item && item._id !== form?.id && item.isHubGuide)
   const visible = items.filter((item) => itemLabel(item).toLowerCase().includes(search.trim().toLowerCase()))
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -96,11 +99,16 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
     try {
       const previous = items.find((item): item is Document => item._id === form.id && 'title' in item)
       const oldMode = previous?.visibilityMode ?? 'rolesAndUsers'
-      const rules = visibilityFields(form.mode, form.visibility, true)
-      const visibilityChanged = canEditVisibility && previous !== undefined && (form.mode !== oldMode
-        || JSON.stringify(rules) !== JSON.stringify(visibilityFields(oldMode, previous, true)))
-      const data = kind === 'collection' ? { name: form.name.trim() }
-        : { title: form.name.trim(), applicablePageLink: form.link, ...(visibilityChanged ? { visibilityMode: form.mode, ...rules } : {}) }
+      const rules = visibilityFields(mode, form.visibility)
+      const visibilityChanged = canEditVisibility && previous !== undefined && (mode !== oldMode
+        || JSON.stringify(rules) !== JSON.stringify(visibilityFields(oldMode, previous)))
+      const previousCollection = items.find((item): item is Collection => item._id === form.id && 'name' in item)
+      const defaultAudience = form.visibility.audienceRestriction ?? {}
+      const audienceChanged = kind === 'collection' && Boolean(form.id) && !form.isHubGuide
+        && JSON.stringify(defaultAudience) !== JSON.stringify(previousCollection?.defaultAudience ?? {})
+      const data = kind === 'collection' ? { name: form.name.trim(), ...(form.id ? { isHubGuide: Boolean(form.isHubGuide) } : {}),
+        ...(audienceChanged ? { defaultAudience } : {}) }
+        : { title: form.name.trim(), applicablePageLink: form.link, ...(visibilityChanged ? { visibilityMode: mode, ...rules } : {}) }
       const result = await write.mutateAsync({ method: form.id ? 'patch' : 'post', id: form.id, data,
         permission: visibilityChanged && form.id ? documentVisibility : undefined })
       setForm(null)
@@ -148,15 +156,17 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
       <DocsPane title={kind === 'collection' ? 'Collections' : 'Documents'} query={search} onQuery={setSearch} actions={
         <>
           {canAdd && <DocsAction label={`New ${kind}`} icon={Plus} disabled={write.isPending}
-            onClick={() => { setError(''); setForm({ name: '', link: '', mode: 'rolesAndUsers', visibility: {} }) }} />}
+            onClick={() => { setError(''); setForm({ name: '', link: '', visibility: {} }) }} />}
           {selected && !selected.archivedAt && canEdit && (
             <DocsAction label={`Edit ${kind}`} icon={Pencil} disabled={write.isPending} onClick={() => {
               setError('')
               const document = 'title' in selected ? selected : undefined
               setForm({ id: selected._id, name: itemLabel(selected),
-                link: editablePageLink(document?.applicablePageLink), mode: document?.visibilityMode ?? 'rolesAndUsers',
+                isHubGuide: 'name' in selected ? selected.isHubGuide : undefined,
+                link: editablePageLink(document?.applicablePageLink),
                 visibility: { permissionIds: document?.permissionIds, permissionPaths: document?.permissionPaths,
-                  audienceRestriction: document?.audienceRestriction, stationIds: document?.stationIds } })
+                  audienceRestriction: 'name' in selected ? selected.defaultAudience : document?.audienceRestriction,
+                  stationIds: document?.stationIds } })
             }} />
           )}
           {selected && canArchive && <DocsAction label={`${selected.archivedAt ? 'Unarchive' : 'Archive'} ${kind}`}
@@ -179,6 +189,7 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
                 <Icon className="size-4 shrink-0 opacity-70" aria-hidden="true" />
                 <span className="min-w-0 flex-1 break-words">
                   {itemLabel(item)}
+                  {'name' in item && item.isHubGuide && <span className="block text-xs font-normal text-muted-foreground">Hub User Guide</span>}
                   {item.archivedAt && <span className="block text-xs font-normal text-muted-foreground">Archived</span>}
                 </span>
                 {'hasDraft' in item && item.hasDraft && <DraftBadge />}
@@ -203,16 +214,23 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
             </label>
             {kind === 'document' && <PageLinkInput value={form.link} disabled={write.isPending}
               onChange={(link) => setForm({ ...form, link })} />}
-            {form.id && canEditVisibility && <>
-              <label className="grid gap-1 text-sm font-medium">
-                Visibility mode
-                <select className="rounded-md border bg-background p-2" disabled={write.isPending} value={form.mode}
-                  onChange={(event) => setForm({ ...form, mode: event.target.value as VisibilityMode })}>
-                  <option value="rolesAndUsers">Roles and users</option>
-                  <option value="hubPermissions">Hub permissions</option>
-                </select>
+            {kind === 'collection' && form.id && <div className="space-y-1">
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input type="checkbox" checked={Boolean(form.isHubGuide)} disabled={write.isPending || otherHubGuide}
+                  onChange={(event) => setForm({ ...form, isHubGuide: event.target.checked })} />
+                Hub User Guide
               </label>
-              <VisibilityPicker permission={documentVisibility} mode={form.mode} value={form.visibility}
+              <p className="text-xs text-muted-foreground">{otherHubGuide
+                ? 'Clear this setting on the current Hub User Guide collection first.'
+                : 'Documents in this collection must use Hub permissions.'}</p>
+            </div>}
+            {kind === 'collection' && form.id && !form.isHubGuide && (
+              <VisibilityPicker permission={`${collectionPermission}.edit`} collectionId={form.id} mode="rolesAndUsers"
+                value={form.visibility} onChange={(visibility) => setForm({ ...form, visibility })} />
+            )}
+            {form.id && canEditVisibility && <>
+              <p className="text-sm font-medium">Visibility mode · {hubGuide ? 'Hub permissions' : 'Roles and users'}</p>
+              <VisibilityPicker permission={documentVisibility} documentId={form.id} mode={mode} value={form.visibility}
                 onChange={(visibility) => setForm({ ...form, visibility })} />
             </>}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
