@@ -137,12 +137,20 @@ async function addCardOnPage(page, input, { beforeSave = async () => {}, dryRun 
   await save.waitFor({ timeout: WAIT });
   // Persist the attempt before Save. From here on an interrupted worker may only re-read.
   await beforeSave();
+  let refusal = '';
   try {
     await save.click({ timeout: WAIT });
-    await dialog.waitFor({ state: 'hidden', timeout: WAIT });
+    // GVM refuses a save with a short message ("Create Failed, ...") and leaves the window open.
+    for (let waited = 0; waited < WAIT && !refusal; waited += 300) {
+      if (!(await dialog.isVisible().catch(() => false))) break;
+      const notes = await page.locator('.mud-snackbar, .mud-alert').allInnerTexts().catch(() => []);
+      refusal = notes.map(clean).find((t) => /Create Failed|Failed/i.test(t)) || '';
+      await page.waitForTimeout(300);
+    }
   } catch {
     // A timeout after the click may still have saved. The caller reads back; it never clicks Save again.
   }
+  if (refusal) throw Object.assign(statusError('GVM_CARD_REFUSED'), { gvmMessage: refusal.replace(/^\W*(?:error|warning)\s*/i, '').slice(0, 200) });
   return { saved: true };
 }
 
@@ -284,6 +292,26 @@ async function accountExistsOnPage(page, name) {
  */
 async function ensureAccountOnPage(page, { name, code }) {
   if (await accountExistsOnPage(page, name)) return { created: false };
+  return { created: (await saveNewAccount(page, { name, code })) === 'created' };
+}
+
+/**
+ * Creates a NEW account. When the name is taken (GVM keeps deleted and inactive accounts too) the next
+ * free "Name 2", "Name 3" ... is used. Returns the name that was really created.
+ * @returns {Promise<{created: true, name: string}>}
+ */
+async function createNewAccountOnPage(page, { name, code }) {
+  for (let n = 1; n <= 9; n++) {
+    const candidate = n === 1 ? name : `${name} ${n}`;
+    if (candidate.length > 100) break;
+    if (await accountExistsOnPage(page, candidate)) continue;
+    if ((await saveNewAccount(page, { name: candidate, code })) === 'created') return { created: true, name: candidate };
+  }
+  throw statusError('GVM_ACCOUNT_NAME_TAKEN');
+}
+
+// Fills and saves GVM's New account window. Answers 'created', or 'exists' when GVM says the name is taken.
+async function saveNewAccount(page, { name, code }) {
   await page.getByRole('button', { name: 'New', exact: true }).last().click({ timeout: WAIT });
   const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
   await dialog.waitFor({ timeout: WAIT });
@@ -305,15 +333,15 @@ async function ensureAccountOnPage(page, { name, code }) {
   // (for example an inactive one), but it is there, so it is safe to use.
   if (/Account Exists/i.test(await page.locator('body').innerText().catch(() => ''))) {
     await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
-    return { created: false };
+    return 'exists';
   }
   if (!(await accountExistsOnPage(page, name))) throw statusError('GVM_ACCOUNT_NOT_CONFIRMED');
-  return { created: true };
+  return 'created';
 }
 
 const ensureFleetCard = (input) => withGvmPage(input.cardNumber, (page) => ensureCardOnPage(page, input));
 const listGvmAccounts = () => withGvmPage(null, listAccountsOnPage);
 const checkFleetCards = (cardNumbers) => withGvmPage(null, (page) => checkCardsOnPage(page, cardNumbers));
-const ensureGvmAccount = (input) => withGvmPage(null, (page) => ensureAccountOnPage(page, input));
+const ensureGvmAccount = (input) => withGvmPage(null, (page) => (input.numbered ? createNewAccountOnPage(page, input) : ensureAccountOnPage(page, input)));
 
-module.exports = { ensureFleetCard, listGvmAccounts, checkFleetCards, ensureGvmAccount, checkCardsOnPage, ensureAccountOnPage, accountExistsOnPage, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
+module.exports = { ensureFleetCard, listGvmAccounts, checkFleetCards, ensureGvmAccount, createNewAccountOnPage, checkCardsOnPage, ensureAccountOnPage, accountExistsOnPage, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
