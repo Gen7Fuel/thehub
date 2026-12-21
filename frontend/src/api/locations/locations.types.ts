@@ -27,6 +27,8 @@ export interface Site {
   bankStmtAccess?: boolean
   gasBuddyStationId?: string
   gvmLocationName?: string
+  sageEntityId?: string
+  sageEntityKey?: string
   fuelInvoiceShipToName?: string
   fuelInvoiceCustomerId?: string
   pushOverUserKey?: string

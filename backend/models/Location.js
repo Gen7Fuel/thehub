@@ -58,7 +58,8 @@ const locationSchema = new mongoose.Schema({
   bankStmtAccess: { type: Boolean, default: true },
   // Key of this site's entity in Sage Intacct (company-config/entity). Already
   // set on existing documents and read by Desk via /api/locations.
-  sageEntityKey: { type: String, required: false },
+  sageEntityKey: { type: String, trim: true, maxlength: 64 },
+  sageEntityId: { type: String, trim: true, maxlength: 64, select: false },
   fuelInvoiceShipToName: { type: String, trim: true, maxlength: 150, select: false },
   fuelInvoiceCustomerId: { type: String, trim: true, maxlength: 64, select: false },
 

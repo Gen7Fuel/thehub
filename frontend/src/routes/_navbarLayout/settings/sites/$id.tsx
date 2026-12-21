@@ -154,6 +154,8 @@ function RouteComponent() {
 
   const [otp, setOtp] = useState("");
   const [timezones, setTimezones] = useState<string[]>([]);
+  const [sageEntityId, setSageEntityId] = useState("");
+  const [sageEntityKey, setSageEntityKey] = useState("");
 
   const [formData, setFormData] = useState<LocationForm>({
     type: "",
@@ -252,6 +254,8 @@ function RouteComponent() {
           ? { ...DEFAULT_STORE_HOURS, ...location.storeHours }
           : DEFAULT_STORE_HOURS,
       });
+      setSageEntityId(location.sageEntityId ?? "");
+      setSageEntityKey(location.sageEntityKey ?? "");
       setManagerEmails(location.managerEmails || []);
       setOtp(location.managerCode?.toString() || "");
     }
@@ -265,6 +269,10 @@ function RouteComponent() {
     const mappingChanged =
       shipToName !== (location?.fuelInvoiceShipToName || "") ||
       customerId !== (location?.fuelInvoiceCustomerId || "");
+    const entityId = sageEntityId.trim();
+    const entityKey = sageEntityKey.trim();
+    const entityIdChanged = entityId !== (location?.sageEntityId ?? "").trim();
+    const entityKeyChanged = entityKey !== (location?.sageEntityKey ?? "").trim();
     if (mappingChanged && Boolean(shipToName) !== Boolean(customerId)) {
       alert("Enter both the fuel invoice Ship To name and Sage AR Customer ID, or clear both.");
       return;
@@ -279,6 +287,8 @@ function RouteComponent() {
           ...(mappingChanged
             ? { fuelInvoiceShipToName: shipToName, fuelInvoiceCustomerId: customerId }
             : {}),
+          ...(entityIdChanged ? { sageEntityId: entityId } : {}),
+          ...(entityKeyChanged ? { sageEntityKey: entityKey } : {}),
           managerCode: otp,
           sellsLottery: !!formData.sellsLottery,
           bankStmtAccess: formData.bankStmtAccess !== false,
@@ -291,7 +301,7 @@ function RouteComponent() {
       await fetchLocation(); // Pull clean database states
     } catch (error) {
       console.error(error);
-      if (mappingChanged && isApiError(error) && error.status === 400) {
+      if ((mappingChanged || entityIdChanged || entityKeyChanged) && isApiError(error) && error.status === 400) {
         alert(error.message);
         return;
       }
@@ -880,6 +890,38 @@ function RouteComponent() {
                         setFormData({ ...formData, fuelInvoiceCustomerId: e.target.value })
                       }
                     />
+                  </div>
+                </fieldset>
+
+                <fieldset className="space-y-3">
+                  <legend className="text-sm font-semibold">Sage Intacct Entity</legend>
+                  <div>
+                    <Label htmlFor="sageEntityId" className="block font-medium mb-1">
+                      Sage Entity ID
+                    </Label>
+                    <Input
+                      id="sageEntityId"
+                      placeholder="e.g. G230"
+                      maxLength={64}
+                      value={sageEntityId}
+                      onChange={(e) => setSageEntityId(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="sageEntityKey" className="block font-medium mb-1">
+                      Sage Entity Record Key
+                    </Label>
+                    <Input
+                      id="sageEntityKey"
+                      aria-describedby="sage-entity-key-help"
+                      placeholder="e.g. 152"
+                      maxLength={64}
+                      value={sageEntityKey}
+                      onChange={(e) => setSageEntityKey(e.target.value)}
+                    />
+                    <p id="sage-entity-key-help" className="mt-1 text-sm text-slate-600">
+                      Use the Sage record key for Desk Other Receipts and site lookups.
+                    </p>
                   </div>
                 </fieldset>
 
