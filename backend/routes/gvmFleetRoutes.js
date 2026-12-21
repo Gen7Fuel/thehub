@@ -13,6 +13,7 @@ const MESSAGES = {
   GVM_FORM_MISMATCH: "GVM did not show the values that were entered, so nothing was saved.",
   GVM_AUTHENTICATION_EXPIRED: "Hub could not sign in to GVM.",
   GVM_ACCOUNT_LIST_UNCLEAR: "GVM's account list could not be read.",
+  GVM_ACCOUNT_NOT_CONFIRMED: "GVM did not show the new account after saving. Check GVM, then retry.",
 };
 
 /**
@@ -25,6 +26,8 @@ function createGvmFleetRouter(deps = {}) {
   const gvm = () => require("../utils/gvmFleetCard");
   const ensureCard = deps.ensureFleetCard || ((input) => gvm().ensureFleetCard(input));
   const listAccounts = deps.listGvmAccounts || (() => gvm().listGvmAccounts());
+  const checkCards = deps.checkFleetCards || ((numbers) => gvm().checkFleetCards(numbers));
+  const ensureAccount = deps.ensureGvmAccount || ((input) => gvm().ensureGvmAccount(input));
   const listStations =
     deps.listStations ||
     (async () => {
@@ -90,6 +93,34 @@ function createGvmFleetRouter(deps = {}) {
     const job = jobs.get(String(req.params.id));
     if (!job) return res.status(404).json({ error: "Unknown push.", code: "unknown_job" });
     return res.json({ ok: true, job: jobs.view(job) });
+  });
+
+  // Creates the GVM account unless one with that name exists. Tag and Name are the same; code is optional.
+  // body: { name, code? }
+  router.post("/accounts", async (req, res) => {
+    const name = String(req.body?.name || "").trim();
+    const code = String(req.body?.code ?? "").trim();
+    if (!name || name.length > 100 || (code && !/^\d{1,10}$/.test(code))) {
+      return res.status(400).json({ error: "An account name is required, and the code must be a number.", code: "invalid_input" });
+    }
+    try {
+      return res.json({ ok: true, ...(await inTurn(() => ensureAccount({ name, code }))) });
+    } catch (error) {
+      return failed(res, error);
+    }
+  });
+
+  // Where each card is today, without changing anything. body: { cardNumbers: ["7776..."] }
+  router.post("/cards/check", async (req, res) => {
+    const numbers = Array.isArray(req.body?.cardNumbers) ? req.body.cardNumbers.map((n) => String(n).trim()) : [];
+    if (!numbers.length || numbers.length > 50 || numbers.some((n) => !/^\d{16}$/.test(n)) || new Set(numbers).size !== numbers.length) {
+      return res.status(400).json({ error: "Send 1 to 50 different 16-digit card numbers.", code: "invalid_input" });
+    }
+    try {
+      return res.json({ ok: true, cards: await inTurn(() => checkCards(numbers)) });
+    } catch (error) {
+      return failed(res, error);
+    }
   });
 
   // body: { accountName, cardNumber, driverName }

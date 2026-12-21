@@ -217,7 +217,89 @@ async function listAccountsOnPage(page) {
   return [...names].sort((a, b) => a.localeCompare(b));
 }
 
+const ACCOUNTS_URL = 'https://live.gvmunifi.com/accounts';
+
+// The card list cuts long account names ("Some Long Acc..."). The card's own window shows the full name.
+async function fullAccountName(page, cardNumber, shown) {
+  if (!CUT.test(clean(shown))) return clean(shown);
+  try {
+    const { dialog } = await openCard(page, cardNumber);
+    const text = clean(await dialog.locator('.mud-input-control').filter({
+      has: page.locator('label', { hasText: /^\s*Account/ }),
+    }).first().innerText({ timeout: WAIT }));
+    await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
+    const name = text.replace(/\s*Account\s*\*?$/i, '').trim();
+    return name && sameAccount(shown, name) ? name : clean(shown);
+  } catch {
+    return clean(shown);
+  }
+}
+
+/**
+ * Looks up several cards in one GVM session. Nothing is changed.
+ * @returns {Promise<Array<{cardNumber: string, exists: boolean, accountName?: string, active?: boolean}>>}
+ */
+async function checkCardsOnPage(page, cardNumbers) {
+  const results = [];
+  for (const cardNumber of cardNumbers) {
+    await openCardList(page);
+    const seen = await readCardOnPage(page, cardNumber);
+    if (!seen.exists) {
+      results.push({ cardNumber, exists: false });
+      continue;
+    }
+    results.push({ cardNumber, exists: true, accountName: await fullAccountName(page, cardNumber, seen.accountName), active: seen.active });
+  }
+  return results;
+}
+
+// True when the Accounts page has an account with exactly this name.
+async function accountExistsOnPage(page, name) {
+  await page.goto(ACCOUNTS_URL, { waitUntil: 'networkidle', timeout: 60000 });
+  await page.getByRole('button', { name: 'New', exact: true }).last().waitFor({ timeout: WAIT });
+  await page.waitForTimeout(1500);
+  for (let pageNumber = 0; pageNumber < 40; pageNumber++) {
+    const names = await page.$$eval('tbody tr', (rows) => rows.map((row) => [...row.cells].map((cell) => cell.textContent.trim())));
+    if (names.some((cells) => cells.some((cell) => same(cell, name)))) return true;
+    const next = page.getByRole('button', { name: /next page/i }).first();
+    if (!(await next.count()) || (await next.isDisabled())) return false;
+    await next.click({ timeout: WAIT });
+    await page.waitForTimeout(800);
+  }
+  throw statusError('GVM_ACCOUNT_LIST_UNCLEAR');
+}
+
+/**
+ * Makes sure an account exists in GVM (Tag and Name are the same; Code is optional).
+ * An account with this name is never created twice.
+ * @returns {Promise<{created: boolean}>}
+ */
+async function ensureAccountOnPage(page, { name, code }) {
+  if (await accountExistsOnPage(page, name)) return { created: false };
+  await page.getByRole('button', { name: 'New', exact: true }).last().click({ timeout: WAIT });
+  const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
+  await dialog.waitFor({ timeout: WAIT });
+  await dialog.getByLabel('Tag', { exact: true }).fill(name, { timeout: WAIT });
+  await dialog.getByLabel('Name', { exact: true }).fill(name, { timeout: WAIT });
+  if (code) await dialog.getByLabel('Code', { exact: true }).fill(String(code), { timeout: WAIT });
+  // What is about to be saved must be what was asked for.
+  if (clean(await dialog.getByLabel('Name', { exact: true }).inputValue()) !== clean(name) ||
+      clean(await dialog.getByLabel('Tag', { exact: true }).inputValue()) !== clean(name)) {
+    throw statusError('GVM_FORM_MISMATCH');
+  }
+  try {
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click({ timeout: WAIT });
+    await dialog.waitFor({ state: 'hidden', timeout: WAIT });
+  } catch {
+    // It may still have saved. The read-back below decides; Save is never clicked again.
+  }
+  if (!(await accountExistsOnPage(page, name))) throw statusError('GVM_ACCOUNT_NOT_CONFIRMED');
+  return { created: true };
+}
+
 const ensureFleetCard = (input) => withGvmPage(input.cardNumber, (page) => ensureCardOnPage(page, input));
 const listGvmAccounts = () => withGvmPage(null, listAccountsOnPage);
+const checkFleetCards = (cardNumbers) => withGvmPage(null, (page) => checkCardsOnPage(page, cardNumbers));
+const ensureGvmAccount = (input) => withGvmPage(null, (page) => ensureAccountOnPage(page, input));
 
-module.exports = { ensureFleetCard, listGvmAccounts, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
+module.exports = { ensureFleetCard, listGvmAccounts, checkFleetCards, ensureGvmAccount, checkCardsOnPage, ensureAccountOnPage, accountExistsOnPage, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
