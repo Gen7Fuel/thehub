@@ -29,6 +29,10 @@ const actions = {
       description: 'The cutoff is based on UTC days. Zero makes days before today eligible for archiving.' },
   ]),
   'login-status-reset': operation('Reset the stored login status for every user currently marked as logged in.'),
+  'documentation-archive-cleanup': operation('Permanently delete documents, collections, and sections archived in the inclusive Toronto date range, including their descendants and saved content.', [
+    { name: 'startDate', label: 'Archive start date', type: 'date', required: true },
+    { name: 'endDate', label: 'Archive end date', type: 'date', required: true },
+  ]),
   'mongo-csv-export': operation('Export selected MongoDB collections, replacing their current CSV files in Azure.'),
   'postgres-parquet-export': operation('Export selected PostgreSQL tables, replacing their current Parquet files in Azure.'),
   'station-audit-unread-reminders': operation('Queue an email for each eligible assignee with unread audit issues. A repeat can send another reminder.'),
@@ -68,6 +72,9 @@ function parseManualParams(action, input = {}) {
       throw new Error(`${field.label} must be a valid date in YYYY-MM-DD format.`);
     }
     params[field.name] = value;
+  }
+  if (action === actions['documentation-archive-cleanup'] && params.startDate > params.endDate) {
+    throw new Error('Archive start date must be on or before the end date.');
   }
   return params;
 }

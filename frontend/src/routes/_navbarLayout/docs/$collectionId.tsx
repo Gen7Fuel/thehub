@@ -25,7 +25,8 @@ function CollectionWorkspace() {
     <>
       <DocsItemPane key={collectionId} kind="document" path={path} items={documents.data ?? []}
         selectedId={documentId} loading={documents.isLoading} loadError={documents.error?.message}
-        readOnly={Boolean(collection?.archivedAt)} hubGuide={Boolean(collection?.isHubGuide)} onPreview={setPreviewId}
+        readOnly={Boolean(collection?.archivedAt)} parentArchivedAt={collection?.archivedAt}
+        hubGuide={Boolean(collection?.isHubGuide)} onPreview={setPreviewId}
         onOpen={(id) => { void navigate({ to: documentRoute, params: { collectionId, documentId: id } }) }} />
       {current ? <Outlet /> : (
         <DocsEmpty>{documentId && documents.isSuccess ? 'Document not found.' : 'Select a document to open its section outline.'}</DocsEmpty>

@@ -423,7 +423,7 @@ async function finishDocumentRestore(document) {
   }
   const setSection = (id, values) => ({
     updateOne: {
-      filter: { _id: id, documentId: document._id, draftRestoreToken: { $ne: pending.token } },
+      filter: { _id: id, documentId: document._id, purgeStartedAt: null, draftRestoreToken: { $ne: pending.token } },
       update: {
         $set: { ...values, draftRestoreToken: pending.token, updatedAt: pending.startedAt },
         $inc: { draftRestoreGeneration: 1, __v: 1 },
@@ -459,7 +459,7 @@ async function finishDocumentRestore(document) {
 async function restoreDocument(document, revision, userId) {
   const rows = await revisionSections(revision._id);
   const ids = rows.map((row) => row.sectionId);
-  if (ids.length !== await Section.countDocuments({ documentId: document._id, _id: { $in: ids } })) {
+  if (ids.length !== await Section.countDocuments({ documentId: document._id, _id: { $in: ids }, purgeStartedAt: null })) {
     fail(409, 'A section required by this revision is unavailable.');
   }
   document.pendingDraftRestore = { revisionId: revision._id, token: new Types.ObjectId(), requestedBy: userId, startedAt: new Date() };

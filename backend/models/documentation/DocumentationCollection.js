@@ -8,6 +8,7 @@ const schema = new Schema({
   defaultAudience: { type: audienceSchema, required: true, default: () => ({}) },
   isHubGuide: { type: Boolean, required: true, default: false },
   archivedAt: { type: Date, default: null },
+  purgeStartedAt: Date,
 }, options);
 
 schema.index({ slug: 1 }, { unique: true });

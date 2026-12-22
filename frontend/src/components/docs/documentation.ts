@@ -2,6 +2,15 @@ import { documentationService } from '@/api/documentation/documentation.service'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SectionDraft } from './SectionEditor'
 import { useAuth } from '@/context/AuthContext'
+import { DateTime } from 'luxon'
+
+export function archiveDeletionDate(...archivedDates: (string | null | undefined)[]) {
+  const dates = archivedDates.filter((date): date is string => Boolean(date))
+    .map((date) => DateTime.fromISO(date, { zone: 'America/Toronto' })).filter((date) => date.isValid)
+    .map((date) => date.plus({ months: 1 }).set({ day: date.day < 15 ? 1 : 15 }))
+    .sort((a, b) => a.toMillis() - b.toMillis())
+  return dates[0]?.toLocaleString(DateTime.DATE_FULL)
+}
 
 export const collectionsPath = '/documentation/collections'
 export const collectionRoute = '/docs/$collectionId'

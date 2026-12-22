@@ -502,6 +502,7 @@ async function archive(req, res, kind, record, nextOrder) {
 }
 
 async function restore(req, res, kind, record, nextOrder) {
+  if (record.purgeStartedAt) fail(409, 'Permanent deletion has already started.');
   if (record.archivedAt) {
     const before = auditState(record);
     if (nextOrder !== undefined) record.sortOrder = nextOrder;

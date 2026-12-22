@@ -17,6 +17,7 @@ const jobsByModule = {
   logArchiveCron: ['hub-log-archive', 'Hub Logs archive', 'Archive eligible access and change logs to Azure.'],
   logoutUsersCron: ['login-status-reset', 'Global login-status reset', 'Reset stored login flags.'],
   poFleetCardCheckNotificationCron: ['po-fleet-card-check-notifications', 'PO card check notifications', 'Queue pending purchase-order card check alert emails.'],
+  documentationArchiveCleanupCron: ['documentation-archive-cleanup', 'Documentation archive cleanup', 'Permanently delete eligible archived documentation and its descendants.'],
   mongoCsvExportCron: ['mongo-csv-export', 'Mongo CSV export', 'Export selected MongoDB collections to Azure.'],
   postgresParquetExportCron: ['postgres-parquet-export', 'Postgres Parquet export', 'Export selected PostgreSQL tables to Azure.'],
   stationAuditUnreadIssueReminderCron: ['station-audit-unread-reminders', 'Station audit unread-issue reminders', 'Queue reminders for assignees with unread issues.'],

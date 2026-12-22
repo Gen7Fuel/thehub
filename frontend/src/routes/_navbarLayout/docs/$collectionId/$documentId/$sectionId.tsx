@@ -9,7 +9,7 @@ import { SectionPreview, type PreviewSection } from '@/components/docs/DocsPrevi
 import { CreateSectionDialog, useDocsDocument } from '@/components/docs/DocsSectionDialog'
 import { SectionEditor, type SectionDraft } from '@/components/docs/SectionEditor'
 import { VisibilityPicker, visibilityFields } from '@/components/docs/VisibilityPicker'
-import { editablePageLink, inheritedStationIds, sectionLink, sectionPermission, sectionRoute, sectionVisibility,
+import { archiveDeletionDate, editablePageLink, inheritedStationIds, sectionLink, sectionPermission, sectionRoute, sectionVisibility,
   useDocsPermissions, useDocsWrite, type OutlineSection, type VisibilityRestriction } from '@/components/docs/documentation'
 
 export const Route = createFileRoute('/_navbarLayout/docs/$collectionId/$documentId/$sectionId')({ component: SectionPage })
@@ -43,6 +43,11 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
   const canPreview = can(previewPermission)
   const [saveButtonContainer, setSaveButtonContainer] = useState<HTMLDivElement | null>(null)
   const parent = outline.find((item) => item._id === section.parentSectionId)
+  const archiveDates = [collection.archivedAt, document.archivedAt, section.archivedAt]
+  for (let ancestor = parent; ancestor; ancestor = outline.find((item) => item._id === ancestor?.parentSectionId)) {
+    archiveDates.push(ancestor.archivedAt)
+  }
+  const deletionDate = archiveDeletionDate(...archiveDates)
   const canRestore = Boolean(section.archivedAt && !readOnly && !parent?.readOnly && can(`${sectionPermission}.archive`))
   const draftGeneration = `${document.draftRestoreGeneration ?? 0}:${section.draftRestoreGeneration ?? 0}`
   useEffect(() => {
@@ -118,6 +123,7 @@ function SectionWorkspace({ section }: { section: OutlineSection }) {
             <h2 className="min-w-0 truncate text-base font-semibold">{section.number ? `${section.number} ` : ''}{section.title}</h2>
             {section.hasDraft && <DraftBadge />}
           </div>
+          {deletionDate && <p className="mt-1 text-xs text-muted-foreground">Permanently deletes on {deletionDate}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {canAdd && <Button type="button" size="sm" variant="ghost" disabled={write.isPending} onClick={() => setAdding(true)}>

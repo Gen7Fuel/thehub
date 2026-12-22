@@ -296,3 +296,18 @@ test('socket bridge preserves private room routing and rejects unexpected events
   assert.throws(() => bridge.createPublisher(redis).emit('new-notification', 'x'.repeat(600000)));
   subscriber.emit('close'); assert.equal(subscription.isReady(), false); await subscription.close();
 });
+// Keep the archive policy on Toronto calendar dates, including DST days.
+test('documentation archive cleanup uses the previous calendar half-month and inclusive manual dates', () => {
+  const { archiveWindow } = require('../services/documentationArchiveCleanup');
+  const first = archiveWindow({}, new Date('2027-01-01T08:00:00Z'));
+  const middle = archiveWindow({}, new Date('2027-01-15T08:00:00Z'));
+  assert.equal(first.start.toISOString(), '2026-12-01T05:00:00.000Z');
+  assert.equal(first.end.toISOString(), '2026-12-15T05:00:00.000Z');
+  assert.equal(middle.start.toISOString(), first.end.toISOString());
+  assert.equal(middle.end.toISOString(), '2027-01-01T05:00:00.000Z');
+  assert.equal(archiveWindow({}, new Date('2027-01-14T08:00:00Z')), null);
+  const manual = archiveWindow({ startDate: '2027-03-14', endDate: '2027-03-14' });
+  assert.equal(manual.start.toISOString(), '2027-03-14T05:00:00.000Z');
+  assert.equal(manual.end.toISOString(), '2027-03-15T04:00:00.000Z');
+  assert.throws(() => archiveWindow({ startDate: '2027-03-15', endDate: '2027-03-14' }), /valid archive date range/);
+});

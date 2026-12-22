@@ -12,6 +12,7 @@ const CRON_MODULES = [
   'stationAuditVisitorReportCron', 'stationAuditUnreadIssueReminderCron',
   'gvmCardSyncCron',
   'poFleetCardCheckNotificationCron',
+  'documentationArchiveCleanupCron',
 ];
 async function startBackground(io, onFailure) {
   const { runsWorkers, runsSchedules } = require('./role');

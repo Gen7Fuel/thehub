@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DraftBadge, ManagedOrder, PageLinkInput } from './DocsControls'
 import { VisibilityPicker, visibilityFields } from './VisibilityPicker'
-import { collectionPermission, documentPermission, documentVisibility, editablePageLink, listKey,
+import { archiveDeletionDate, collectionPermission, documentPermission, documentVisibility, editablePageLink, listKey,
   useDocsPermissions, useDocsWrite, type Collection, type Document, type VisibilityMode, type VisibilityRestriction } from './documentation'
 
 export function DocsAction({ label, icon: Icon, disabled, onClick }: {
@@ -58,7 +58,7 @@ export function DocsEmpty({ children }: { children: ReactNode }) {
 type ListItem = Collection | Document
 const itemLabel = (item: ListItem) => 'name' in item ? item.name : item.title
 
-export function DocsItemPane({ kind, path, items, selectedId, loading, loadError, readOnly = false, hubGuide = false, onOpen, onPreview }: {
+export function DocsItemPane({ kind, path, items, selectedId, loading, loadError, readOnly = false, hubGuide = false, parentArchivedAt, onOpen, onPreview }: {
   kind: 'collection' | 'document'
   path: string
   items: ListItem[]
@@ -67,6 +67,7 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
   loadError?: string
   readOnly?: boolean
   hubGuide?: boolean
+  parentArchivedAt?: string | null
   onOpen: (id: string) => void
   onPreview?: (id: string) => void
 }) {
@@ -190,7 +191,9 @@ export function DocsItemPane({ kind, path, items, selectedId, loading, loadError
                 <span className="min-w-0 flex-1 break-words">
                   {itemLabel(item)}
                   {'name' in item && item.isHubGuide && <span className="block text-xs font-normal text-muted-foreground">Hub User Guide</span>}
-                  {item.archivedAt && <span className="block text-xs font-normal text-muted-foreground">Archived</span>}
+                  {item.archivedAt && <span className="block text-xs font-normal text-muted-foreground">
+                    Archived (Permanently deletes on {archiveDeletionDate(item.archivedAt, parentArchivedAt)})
+                  </span>}
                 </span>
                 {'hasDraft' in item && item.hasDraft && <DraftBadge />}
                 <ChevronRight className="size-3.5 shrink-0 opacity-0 group-aria-[current=true]:opacity-70" aria-hidden="true" />
