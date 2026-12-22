@@ -90,6 +90,14 @@ File-based routing via TanStack Router Vite plugin. Route files live in `fronten
 
 Auth context is at `frontend/src/context/AuthContext` — use `useAuth()` to get the current user and their `access` object.
 
+### Frontend API calls
+
+Read [the frontend API architecture guide](frontend/src/api/README.md) before adding, moving, or changing a frontend HTTP request. Follow `route/component/hook → feature service → resource API → shared client`. Reuse the existing service or resource method for the endpoint when there is one.
+
+Routes, components, hooks, and query functions must use a `*.service.ts` entry point. Keep HTTP methods and endpoint paths in `*.api.ts` under `frontend/src/api/`. Keep feature permissions and action metadata in services. Do not import `api/core/clients`, Axios, or a resource API directly into UI code, or use `fetch` for Hub, auth, or CDN API requests there.
+
+From `frontend`, run `npm test -- --run src/api/core/__tests__/api-architecture.test.ts` before completing changes to frontend API calls, alongside the affected feature tests. CI checks both the UI-to-service and service-to-resource boundaries. Fix architecture violations at the call site.
+
 ### Backend Structure
 
 - `backend/app.js` — entry point for API routes, middleware, and Socket.IO
