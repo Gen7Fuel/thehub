@@ -17,28 +17,34 @@ describe('Core-Mark template', () => {
     expect(content.split('\r\n')).toHaveLength(2)
   })
 
-  it('orders in each: cases x units per case, with UOM EA even when the price book says case', () => {
-    expect(build(base)).toEqual([['00045', UPC, 'EA', '36', '0']])
+  it('keeps the quantity in cases with the price book UOM, whatever the pack size', () => {
+    expect(build(base)).toEqual([['00045', UPC, 'CS', '3', '0']])
+    expect(build({ ...base, unitInCase: 24 })).toEqual([['00045', UPC, 'CS', '3', '0']])
+    expect(build({ ...base, unitInCase: undefined })).toEqual([['00045', UPC, 'CS', '3', '0']])
   })
 
-  it('raises the quantity to the each minimum, never the case minimum', () => {
-    expect(build({ ...base, unitInCase: 2, casesToOrder: 1 })).toEqual([['00045', UPC, 'EA', '6', '0']])
+  it('raises the quantity to the case minimum when the UOM is a case', () => {
+    expect(build({ ...base, casesToOrder: 1 })).toEqual([['00045', UPC, 'CS', '2', '0']])
+  })
+
+  it('uses the each minimum when the price book UOM is EA', () => {
+    expect(build(base, { [UPC]: { uom: 'EA', caseMoq: 2, eachMoq: 6 } })).toEqual([['00045', UPC, 'EA', '6', '0']])
+  })
+
+  it('exports a case that holds one unit as EA with the each minimum', () => {
+    expect(build({ ...base, unitInCase: 1, casesToOrder: 4 })).toEqual([['00045', UPC, 'EA', '6', '0']])
     expect(build({ ...base, unitInCase: 1, casesToOrder: 4 }, { [UPC]: { uom: 'CS', caseMoq: 50, eachMoq: 1 } }))
       .toEqual([['00045', UPC, 'EA', '4', '0']])
   })
 
-  it('still orders in each when the price book has no match, with no minimum', () => {
-    expect(build(base, {})).toEqual([['00045', UPC, 'EA', '36', '0']])
+  it('leaves the UOM blank and enforces no minimum when the price book has no match', () => {
+    expect(build(base, {})).toEqual([['00045', UPC, '', '3', '0']])
+    expect(build({ ...base, unitInCase: 1 }, {})).toEqual([['00045', UPC, '', '3', '0']])
   })
 
-  it('treats a missing each minimum as none', () => {
-    expect(build(base, { [UPC]: { uom: 'EA' } as never })).toEqual([['00045', UPC, 'EA', '36', '0']])
-  })
-
-  it.each([0, undefined, -3, 1.5])('keeps the case quantity and price-book UOM when the pack size is %s', unitInCase => {
-    expect(build({ ...base, unitInCase })).toEqual([['00045', UPC, 'CS', '3', '0']])
-    expect(build({ ...base, unitInCase, casesToOrder: 1 })).toEqual([['00045', UPC, 'CS', '2', '0']]) // case minimum applies
-    expect(build({ ...base, unitInCase }, {})).toEqual([['00045', UPC, '', '3', '0']])
+  it('treats a missing minimum as none', () => {
+    expect(build(base, { [UPC]: { uom: 'EA' } as never })).toEqual([['00045', UPC, 'EA', '3', '0']])
+    expect(build(base, { [UPC]: { uom: 'CS' } as never })).toEqual([['00045', UPC, 'CS', '3', '0']])
   })
 
   it('fills a missing SKU from the vendor VIN and keeps a saved one', () => {
@@ -56,8 +62,8 @@ describe('Core-Mark template', () => {
     expect(build({ ...base, vin: '' }, { [UPC]: { ...book[UPC], sku: '' } }, vins)[0][0]).toBe('00077')
   })
   it('leaves the SKU blank when the VIN is unknown or conflicting, and keeps the row', () => {
-    expect(build({ ...base, vin: '' })[0]).toEqual(['', UPC, 'EA', '36', '0'])
-    expect(build({ ...base, vin: '' }, book, new Map([[UPC, null]]))[0]).toEqual(['', UPC, 'EA', '36', '0'])
+    expect(build({ ...base, vin: '' })[0]).toEqual(['', UPC, 'CS', '3', '0'])
+    expect(build({ ...base, vin: '' }, book, new Map([[UPC, null]]))[0]).toEqual(['', UPC, 'CS', '3', '0'])
   })
 
   it('skips items with nothing to order or no usable barcode', () => {
