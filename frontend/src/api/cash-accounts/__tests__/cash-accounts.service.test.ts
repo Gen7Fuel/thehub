@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { cashAccountService } from '../cash-accounts.service'
+import type { EntryInput } from '../cash-accounts.types'
 
 const transport = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
 vi.mock('@/api/core/clients', () => ({ apiClient: transport }))
@@ -17,7 +18,13 @@ it('passes cash-account permissions, action headers, and site filters through th
       'X-Action-Source': 'cash-accounts.manage',
     }),
   }))
-  const entry = { requestId: 'request', columnId: 'column', amountCents: 2500, businessDate: '2026-12-01' }
+  const entry: EntryInput = {
+    requestId: 'request',
+    columnId: 'column',
+    amountCents: 2500,
+    businessDate: '2026-12-01',
+    description: 'Cash deposit',
+  }
   await cashAccountService.post('Oliver', 'account', entry)
   expect(transport.post).toHaveBeenCalledWith('/cash-accounts/account/entries', entry, expect.objectContaining({
     params: { site: 'Oliver' },
