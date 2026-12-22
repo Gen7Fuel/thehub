@@ -72,7 +72,14 @@ describe('/api/gvm-fleet', () => {
     const ensureGvmAccount = vi.fn().mockResolvedValue({ created: true })
     const call = await start({ ensureGvmAccount })
     expect(await (await call('/accounts', { body: { name: ' New Haulage ', code: '411' } })).json()).toEqual({ ok: true, created: true })
-    expect(ensureGvmAccount).toHaveBeenCalledWith({ name: 'New Haulage', code: '411' })
+    expect(ensureGvmAccount).toHaveBeenCalledWith({ name: 'New Haulage', code: '411', numbered: false })
+  })
+
+  it('numbers a new account when asked and says which name it used', async () => {
+    const ensureGvmAccount = vi.fn().mockResolvedValue({ created: true, name: 'New Haulage 2' })
+    const call = await start({ ensureGvmAccount })
+    expect(await (await call('/accounts', { body: { name: 'New Haulage', code: '411', numbered: true } })).json()).toEqual({ ok: true, created: true, name: 'New Haulage 2' })
+    expect(ensureGvmAccount).toHaveBeenCalledWith({ name: 'New Haulage', code: '411', numbered: true })
   })
 
   it('refuses an account with no name or a non-numeric code', async () => {
@@ -104,6 +111,14 @@ describe('/api/gvm-fleet', () => {
     const res = await call('/cards', { body: CARD })
     expect(res.status).toBe(502)
     expect((await res.json()).error).toMatch(/Create the account in GVM first/)
+  })
+
+  it('passes on the reason when GVM refuses to create the card', async () => {
+    const refused = Object.assign(new Error('x'), { code: 'GVM_CARD_REFUSED', gvmMessage: 'Create Failed, 7776890000009000 Exists Deleted' })
+    const call = await start({ ensureFleetCard: vi.fn().mockRejectedValue(refused) })
+    const res = await call('/cards', { body: CARD })
+    expect(res.status).toBe(502)
+    expect((await res.json()).error).toBe('GVM refused to create the card: Create Failed, 7776890000009000 Exists Deleted')
   })
 
   it('works on one card at a time, even after a failure', async () => {
