@@ -101,31 +101,43 @@ async function addCardOnPage(page, input, { beforeSave = async () => {}, dryRun 
 
   // Never add a duplicate: if GVM already lists the number there is nothing to create.
   if ((await readCardOnPage(page, fleetCardNumber)).exists) throw statusError('GVM_CARD_ALREADY_EXISTS');
-  await openCardList(page);
+  // GVM's page can redraw while it is being filled and wipe a field. Nothing is saved at this point,
+  // so a form that does not read back as asked is closed and filled again (up to 3 times).
+  let dialog;
+  let filled;
+  for (let attempt = 1; ; attempt++) {
+    await openCardList(page);
+    await page.getByRole('button', { name: 'New', exact: true }).click({ timeout: WAIT });
+    dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
+    await dialog.waitFor({ timeout: WAIT });
 
-  await page.getByRole('button', { name: 'New', exact: true }).click({ timeout: WAIT });
-  const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
-  await dialog.waitFor({ timeout: WAIT });
+    await pickFromList(page, dialog, 'Account', accountName, { scroll: true });
+    await dialog.getByLabel(FULL_NAME).fill(driverName, { timeout: WAIT });
+    await pickFromList(page, dialog, 'Type', CARD_TYPE);
+    await dialog.getByLabel(CARD_NO).fill(fleetCardNumber, { timeout: WAIT });
+    const box = dialog.getByRole('checkbox', { name: 'Active', exact: true });
+    await box.setChecked(Boolean(active), { timeout: WAIT });
 
-  await pickFromList(page, dialog, 'Account', accountName, { scroll: true });
-  await dialog.getByLabel(FULL_NAME).fill(driverName, { timeout: WAIT });
-  await pickFromList(page, dialog, 'Type', CARD_TYPE);
-  await dialog.getByLabel(CARD_NO).fill(fleetCardNumber, { timeout: WAIT });
-  const activeBox = dialog.getByRole('checkbox', { name: 'Active', exact: true });
-  await activeBox.setChecked(Boolean(active), { timeout: WAIT });
-
-  // Read the form back before Save: what is about to be saved must be what was asked for.
-  const filled = {
-    cardNumber: clean(await dialog.getByLabel(CARD_NO).inputValue()),
-    fullName: clean(await dialog.getByLabel(FULL_NAME).inputValue()),
-    active: await activeBox.isChecked(),
-    accountShown: clean(await dialog.locator('.mud-input-control').filter({
-      has: page.locator('label', { hasText: /^\s*Account/ }),
-    }).first().innerText()),
-  };
-  if (filled.cardNumber !== fleetCardNumber || filled.fullName !== clean(driverName) ||
-      filled.active !== Boolean(active) || !filled.accountShown.toLowerCase().includes(clean(accountName).toLowerCase())) {
-    throw statusError('GVM_FORM_MISMATCH');
+    // Read the form back before Save: what is about to be saved must be what was asked for.
+    filled = {
+      cardNumber: clean(await dialog.getByLabel(CARD_NO).inputValue()),
+      fullName: clean(await dialog.getByLabel(FULL_NAME).inputValue()),
+      active: await box.isChecked(),
+      accountShown: clean(await dialog.locator('.mud-input-control').filter({
+        has: page.locator('label', { hasText: /^\s*Account/ }),
+      }).first().innerText()),
+    };
+    const wrong = [
+      filled.cardNumber !== fleetCardNumber && 'cardNumber',
+      filled.fullName !== clean(driverName) && 'fullName',
+      filled.active !== Boolean(active) && 'active',
+      !filled.accountShown.toLowerCase().includes(clean(accountName).toLowerCase()) && 'account',
+    ].filter(Boolean);
+    if (!wrong.length) break;
+    console.error('[gvm-fleet] form did not read back as asked (attempt ' + attempt + '): ' + wrong.join(', '));
+    if (attempt >= 3) throw statusError('GVM_FORM_MISMATCH');
+    await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
+    await page.waitForTimeout(1000);
   }
 
   if (dryRun) {
