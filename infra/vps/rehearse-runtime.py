@@ -54,7 +54,7 @@ def main():
                 assert len(state['workers']) == (17 if role == 'worker' else 0)
                 if role == 'worker':
                     assert 'cronManualQueue' in state['workers']
-                expected_schedules = 22 if role == 'scheduler' else 0
+                expected_schedules = 23 if role == 'scheduler' else 0
                 assert len(state['schedules']) == expected_schedules, (
                     f"{role}: expected {expected_schedules} schedules, got {state['schedules']}"
                 )
@@ -63,7 +63,7 @@ def main():
             for service in ['backend', 'worker', 'scheduler']:
                 result = run(cli + ['ps', '-a', '--format', 'json', service], capture_output=True).stdout
                 assert json.loads(result)['ExitCode'] == 0, service + ' did not shut down cleanly'
-            print('PASS: three real Docker roles, 17 consumers, 22 schedules, clean SIGTERM shutdown')
+            print('PASS: three real Docker roles, 17 consumers, 23 schedules, clean SIGTERM shutdown')
         except Exception:
             run(cli + ['logs', '--tail', '45', 'backend', 'worker', 'scheduler'])
             raise

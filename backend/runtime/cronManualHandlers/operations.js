@@ -59,4 +59,7 @@ module.exports = {
     const { resetUserLoginStatus } = require('../../cron_jobs/logoutUsersCron');
     await resetUserLoginStatus();
   },
+  'documentation-archive-cleanup': async (params) => {
+    await require('../../services/documentationArchiveCleanup').runDocumentationArchiveCleanup(params);
+  },
 };

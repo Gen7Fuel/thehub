@@ -45,6 +45,7 @@ const schema = new Schema({
   },
   audienceRestriction: { type: audienceSchema },
   archivedAt: { type: Date, default: null },
+  purgeStartedAt: Date,
 }, options);
 
 schema.index({ documentId: 1, parentSectionId: 1, sortOrder: 1, _id: 1 });

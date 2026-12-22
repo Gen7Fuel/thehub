@@ -216,7 +216,7 @@ def main():
             if role == 'worker':
                 assert len(state['workers']) == 17 and 'cronManualQueue' in state['workers'] and not state['schedules']
             else:
-                assert not state['workers'] and state['leader'] and len(state['schedules']) == 22
+                assert not state['workers'] and state['leader'] and len(state['schedules']) == 23
         print(json.dumps({'rolesHealthy': True, 'workerCount': 17, 'scheduleCount': 22}))
         safe_to_resume = True
     except Exception:

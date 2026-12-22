@@ -24,6 +24,7 @@ const schema = new Schema({
     default: undefined,
   },
   archivedAt: { type: Date, default: null },
+  purgeStartedAt: Date,
 }, options);
 
 schema.index({ collectionId: 1, slug: 1 }, { unique: true });
