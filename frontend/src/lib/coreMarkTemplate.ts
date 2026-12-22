@@ -34,10 +34,11 @@ export function templateCandidates<T extends TemplateItem>(categories: Array<{ i
 }
 
 /**
- * One row per candidate. Quantity is in each (cases x units per case) with UOM EA, raised to the price book's
- * each minimum. SKU is the saved VIN, else Core-Mark's SKU from the price book, else the vendor's VIN for that barcode.
- * A row with no usable pack size cannot be converted, so it keeps the older case-based quantity and UOM rather
- * than labelling a case count as EA.
+ * One row per candidate. The quantity stays in cases and the UOM comes from the price book, raised to the price
+ * book's minimum (the each minimum when the UOM is EA, otherwise the case minimum). A case that holds only 1 unit
+ * is not really a case, so it is always exported as EA with the each minimum. No price book match leaves the UOM
+ * blank and enforces no minimum.
+ * SKU is the saved VIN, else Core-Mark's SKU from the price book, else the vendor's VIN for that barcode.
  */
 export function buildCoreMarkTemplate(
   candidates: TemplateCandidate[],
@@ -48,20 +49,14 @@ export function buildCoreMarkTemplate(
     const match = priceBook[upc]
     const sku = cleanText(item.vin) || cleanText(match?.sku) || cleanText(vins.get(upc) ?? '')
     const cases = Number(item.casesToOrder) || 0
-    const unitsPerCase = Number(item.unitInCase)
-    const each = cases * unitsPerCase
 
-    if (Number.isSafeInteger(unitsPerCase) && unitsPerCase > 0 && Number.isSafeInteger(each)) {
-      // With no price book match there is no minimum to enforce.
-      const quantity = match ? Math.max(each, Number(match.eachMoq) || 0) : each
-      return [sku, upc, 'EA', quantity, 0].join('\t')
-    }
-
-    // No pack size: the quantity stays in cases, as before.
+    // No match in the price book: include the item, but leave UOM blank and don't enforce a minimum.
     if (!match) return [sku, upc, '', cases, 0].join('\t')
-    const uom = match.uom
-    const moq = match.uom === 'EA' ? match.eachMoq : match.caseMoq
-    return [sku, upc, uom, Math.max(cases, moq), 0].join('\t')
+
+    const isSingleUnitCase = Number(item.unitInCase) === 1
+    const uom = isSingleUnitCase ? 'EA' : match.uom
+    const moq = isSingleUnitCase || match.uom === 'EA' ? match.eachMoq : match.caseMoq
+    return [sku, upc, uom, Math.max(cases, Number(moq) || 0), 0].join('\t')
   })
 
   return [['SKU', 'UPC', 'UOM', 'Quantity', 'Shelf Tags'].join('\t'), ...rows].join('\r\n')
