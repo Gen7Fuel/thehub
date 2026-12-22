@@ -13,6 +13,7 @@ const MESSAGES = {
   GVM_FORM_MISMATCH: "GVM did not show the values that were entered, so nothing was saved.",
   GVM_AUTHENTICATION_EXPIRED: "Hub could not sign in to GVM.",
   GVM_ACCOUNT_LIST_UNCLEAR: "GVM's account list could not be read.",
+  GVM_ACCOUNT_NAME_TAKEN: "GVM already has accounts with that name and the next numbers. Choose another name.",
   GVM_ACCOUNT_NOT_CONFIRMED: "GVM did not show the new account after saving. Check GVM, then retry.",
 };
 
@@ -52,7 +53,7 @@ function createGvmFleetRouter(deps = {}) {
   };
 
   const failed = (res, error) => {
-    const message = MESSAGES[error.code];
+    const message = error.code === "GVM_CARD_REFUSED" ? `GVM refused to create the card: ${error.gvmMessage || "no reason given"}` : MESSAGES[error.code];
     console.error("[gvm-fleet]", error.code || error.message);
     return res.status(502).json({ error: message || "GVM did not respond as expected. Retry.", code: error.code || "gvm_failed" });
   };
@@ -96,7 +97,9 @@ function createGvmFleetRouter(deps = {}) {
   });
 
   // Creates the GVM account unless one with that name exists. Tag and Name are the same; code is optional.
-  // body: { name, code? }
+  // With numbered: true it always creates a NEW account, adding 2, 3 ... to the name when it is taken,
+  // and answers with the name it used.
+  // body: { name, code?, numbered? }
   router.post("/accounts", async (req, res) => {
     const name = String(req.body?.name || "").trim();
     const code = String(req.body?.code ?? "").trim();
@@ -104,7 +107,7 @@ function createGvmFleetRouter(deps = {}) {
       return res.status(400).json({ error: "An account name is required, and the code must be a number.", code: "invalid_input" });
     }
     try {
-      return res.json({ ok: true, ...(await inTurn(() => ensureAccount({ name, code }))) });
+      return res.json({ ok: true, ...(await inTurn(() => ensureAccount({ name, code, numbered: req.body?.numbered === true }))) });
     } catch (error) {
       return failed(res, error);
     }

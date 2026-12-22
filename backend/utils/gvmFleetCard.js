@@ -101,31 +101,43 @@ async function addCardOnPage(page, input, { beforeSave = async () => {}, dryRun 
 
   // Never add a duplicate: if GVM already lists the number there is nothing to create.
   if ((await readCardOnPage(page, fleetCardNumber)).exists) throw statusError('GVM_CARD_ALREADY_EXISTS');
-  await openCardList(page);
+  // GVM's page can redraw while it is being filled and wipe a field. Nothing is saved at this point,
+  // so a form that does not read back as asked is closed and filled again (up to 3 times).
+  let dialog;
+  let filled;
+  for (let attempt = 1; ; attempt++) {
+    await openCardList(page);
+    await page.getByRole('button', { name: 'New', exact: true }).click({ timeout: WAIT });
+    dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
+    await dialog.waitFor({ timeout: WAIT });
 
-  await page.getByRole('button', { name: 'New', exact: true }).click({ timeout: WAIT });
-  const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
-  await dialog.waitFor({ timeout: WAIT });
+    await pickFromList(page, dialog, 'Account', accountName, { scroll: true });
+    await dialog.getByLabel(FULL_NAME).fill(driverName, { timeout: WAIT });
+    await pickFromList(page, dialog, 'Type', CARD_TYPE);
+    await dialog.getByLabel(CARD_NO).fill(fleetCardNumber, { timeout: WAIT });
+    const box = dialog.getByRole('checkbox', { name: 'Active', exact: true });
+    await box.setChecked(Boolean(active), { timeout: WAIT });
 
-  await pickFromList(page, dialog, 'Account', accountName, { scroll: true });
-  await dialog.getByLabel(FULL_NAME).fill(driverName, { timeout: WAIT });
-  await pickFromList(page, dialog, 'Type', CARD_TYPE);
-  await dialog.getByLabel(CARD_NO).fill(fleetCardNumber, { timeout: WAIT });
-  const activeBox = dialog.getByRole('checkbox', { name: 'Active', exact: true });
-  await activeBox.setChecked(Boolean(active), { timeout: WAIT });
-
-  // Read the form back before Save: what is about to be saved must be what was asked for.
-  const filled = {
-    cardNumber: clean(await dialog.getByLabel(CARD_NO).inputValue()),
-    fullName: clean(await dialog.getByLabel(FULL_NAME).inputValue()),
-    active: await activeBox.isChecked(),
-    accountShown: clean(await dialog.locator('.mud-input-control').filter({
-      has: page.locator('label', { hasText: /^\s*Account/ }),
-    }).first().innerText()),
-  };
-  if (filled.cardNumber !== fleetCardNumber || filled.fullName !== clean(driverName) ||
-      filled.active !== Boolean(active) || !filled.accountShown.toLowerCase().includes(clean(accountName).toLowerCase())) {
-    throw statusError('GVM_FORM_MISMATCH');
+    // Read the form back before Save: what is about to be saved must be what was asked for.
+    filled = {
+      cardNumber: clean(await dialog.getByLabel(CARD_NO).inputValue()),
+      fullName: clean(await dialog.getByLabel(FULL_NAME).inputValue()),
+      active: await box.isChecked(),
+      accountShown: clean(await dialog.locator('.mud-input-control').filter({
+        has: page.locator('label', { hasText: /^\s*Account/ }),
+      }).first().innerText()),
+    };
+    const wrong = [
+      filled.cardNumber !== fleetCardNumber && 'cardNumber',
+      filled.fullName !== clean(driverName) && 'fullName',
+      filled.active !== Boolean(active) && 'active',
+      !filled.accountShown.toLowerCase().includes(clean(accountName).toLowerCase()) && 'account',
+    ].filter(Boolean);
+    if (!wrong.length) break;
+    console.error('[gvm-fleet] form did not read back as asked (attempt ' + attempt + '): ' + wrong.join(', '));
+    if (attempt >= 3) throw statusError('GVM_FORM_MISMATCH');
+    await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
+    await page.waitForTimeout(1000);
   }
 
   if (dryRun) {
@@ -137,12 +149,20 @@ async function addCardOnPage(page, input, { beforeSave = async () => {}, dryRun 
   await save.waitFor({ timeout: WAIT });
   // Persist the attempt before Save. From here on an interrupted worker may only re-read.
   await beforeSave();
+  let refusal = '';
   try {
     await save.click({ timeout: WAIT });
-    await dialog.waitFor({ state: 'hidden', timeout: WAIT });
+    // GVM refuses a save with a short message ("Create Failed, ...") and leaves the window open.
+    for (let waited = 0; waited < WAIT && !refusal; waited += 300) {
+      if (!(await dialog.isVisible().catch(() => false))) break;
+      const notes = await page.locator('.mud-snackbar, .mud-alert').allInnerTexts().catch(() => []);
+      refusal = notes.map(clean).find((t) => /Create Failed|Failed/i.test(t)) || '';
+      await page.waitForTimeout(300);
+    }
   } catch {
     // A timeout after the click may still have saved. The caller reads back; it never clicks Save again.
   }
+  if (refusal) throw Object.assign(statusError('GVM_CARD_REFUSED'), { gvmMessage: refusal.replace(/^\W*(?:error|warning)\s*/i, '').slice(0, 200) });
   return { saved: true };
 }
 
@@ -284,6 +304,26 @@ async function accountExistsOnPage(page, name) {
  */
 async function ensureAccountOnPage(page, { name, code }) {
   if (await accountExistsOnPage(page, name)) return { created: false };
+  return { created: (await saveNewAccount(page, { name, code })) === 'created' };
+}
+
+/**
+ * Creates a NEW account. When the name is taken (GVM keeps deleted and inactive accounts too) the next
+ * free "Name 2", "Name 3" ... is used. Returns the name that was really created.
+ * @returns {Promise<{created: true, name: string}>}
+ */
+async function createNewAccountOnPage(page, { name, code }) {
+  for (let n = 1; n <= 9; n++) {
+    const candidate = n === 1 ? name : `${name} ${n}`;
+    if (candidate.length > 100) break;
+    if (await accountExistsOnPage(page, candidate)) continue;
+    if ((await saveNewAccount(page, { name: candidate, code })) === 'created') return { created: true, name: candidate };
+  }
+  throw statusError('GVM_ACCOUNT_NAME_TAKEN');
+}
+
+// Fills and saves GVM's New account window. Answers 'created', or 'exists' when GVM says the name is taken.
+async function saveNewAccount(page, { name, code }) {
   await page.getByRole('button', { name: 'New', exact: true }).last().click({ timeout: WAIT });
   const dialog = page.locator('.mud-dialog:visible, [role="dialog"]:visible');
   await dialog.waitFor({ timeout: WAIT });
@@ -305,15 +345,15 @@ async function ensureAccountOnPage(page, { name, code }) {
   // (for example an inactive one), but it is there, so it is safe to use.
   if (/Account Exists/i.test(await page.locator('body').innerText().catch(() => ''))) {
     await dialog.getByRole('button', { name: 'Close' }).first().click({ timeout: WAIT }).catch(() => {});
-    return { created: false };
+    return 'exists';
   }
   if (!(await accountExistsOnPage(page, name))) throw statusError('GVM_ACCOUNT_NOT_CONFIRMED');
-  return { created: true };
+  return 'created';
 }
 
 const ensureFleetCard = (input) => withGvmPage(input.cardNumber, (page) => ensureCardOnPage(page, input));
 const listGvmAccounts = () => withGvmPage(null, listAccountsOnPage);
 const checkFleetCards = (cardNumbers) => withGvmPage(null, (page) => checkCardsOnPage(page, cardNumbers));
-const ensureGvmAccount = (input) => withGvmPage(null, (page) => ensureAccountOnPage(page, input));
+const ensureGvmAccount = (input) => withGvmPage(null, (page) => (input.numbered ? createNewAccountOnPage(page, input) : ensureAccountOnPage(page, input)));
 
-module.exports = { ensureFleetCard, listGvmAccounts, checkFleetCards, ensureGvmAccount, checkCardsOnPage, ensureAccountOnPage, accountExistsOnPage, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
+module.exports = { ensureFleetCard, listGvmAccounts, checkFleetCards, ensureGvmAccount, createNewAccountOnPage, checkCardsOnPage, ensureAccountOnPage, accountExistsOnPage, ensureCardOnPage, listAccountsOnPage, readCardOnPage, addCardOnPage, sameAccount };
