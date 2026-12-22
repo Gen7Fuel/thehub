@@ -59,6 +59,28 @@ function inlineNodes(node, marks = []) {
   return (node.children ?? []).flatMap((child) => inlineNodes(child, next));
 }
 
+function listItemBlocks(children) {
+  const blocks = [];
+  let inline = [];
+  function flushInline() {
+    if (inline.some((node) => node.type === 'hardBreak' || node.text?.trim())) {
+      blocks.push({ type: 'paragraph', content: inline });
+    }
+    inline = [];
+  }
+  for (const child of children) {
+    if (/^(p|div|h[1-6]|ul|ol|table|img|hr)$/.test(child.name)) {
+      flushInline();
+      blocks.push(...wordBlocks(child));
+    } else {
+      inline.push(...inlineNodes(child));
+    }
+  }
+  flushInline();
+  if (blocks[0]?.type !== 'paragraph') blocks.unshift({ type: 'paragraph' });
+  return blocks;
+}
+
 function wordBlocks(node) {
   const children = node.children ?? [];
   if (node.type === 'text' && !node.data.trim()) return [];
@@ -83,9 +105,7 @@ function wordBlocks(node) {
   }
   if (node.name === 'ul' || node.name === 'ol') {
     const items = children.filter((child) => child.name === 'li').map((item) => {
-      const content = (item.children ?? []).flatMap(wordBlocks);
-      if (content[0]?.type !== 'paragraph') content.unshift({ type: 'paragraph' });
-      return { type: 'listItem', content };
+      return { type: 'listItem', content: listItemBlocks(item.children ?? []) };
     });
     if (!items.length) return [];
     const start = Number(node.attribs?.start) || 1;
@@ -104,49 +124,99 @@ function wordBlocks(node) {
   return content.length ? [{ type: 'paragraph', content }] : [];
 }
 
-function proposedSections(html, title, includeContent) {
+function numberedHeadings(blocks) {
+  const candidates = blocks.flatMap(({ node, text }, index) => {
+    const match = /^(\d+(?:\.\d+)*)(?:[.)])?\s+(\S.*)$/.exec(text);
+    if (node.name !== 'p' || !match || text.length > 140) return [];
+    const runs = inlineNodes(node).filter((run) => run.text?.trim());
+    if (!runs.length || runs.some((run) => !run.marks?.some((mark) => mark.type === 'bold'))) return [];
+    return [{ index, parts: match[1].split('.').map(Number), title: match[2] }];
+  });
+  const roots = candidates.filter(({ parts }) => parts.length === 1);
+  if (roots.length < 2 || roots[0].parts[0] !== 1 || roots[1].parts[0] !== 2) return new Map();
+  let root = 0;
+  const headings = new Map();
+  for (const item of candidates) {
+    if (item.parts.length === 1 && item.parts[0] === root + 1) root++;
+    if (root && item.parts[0] === root && item.parts.length <= 6) {
+      headings.set(item.index, { level: item.parts.length, title: item.title, suggested: true });
+    }
+  }
+  return headings;
+}
+
+function proposedSections(html, title, includeContent, overrides) {
   const rows = [];
   const parents = [];
   const elements = parseDocument(html).children;
-  const hasHeadings = elements.some((node) => /^h[1-6]$/.test(node.name));
+  const blocks = elements.map((node) => ({ node, text: textOf(node).replace(/\s+/g, ' ').trim() }));
+  const explicit = new Map();
+  for (const [index, { node, text }] of blocks.entries()) {
+    const heading = /^h([1-6])$/.exec(node.name);
+    if (heading && text) explicit.set(index, { level: Number(heading[1]), title: text });
+  }
+  const inferred = explicit.size ? new Map() : numberedHeadings(blocks);
+  const headings = new Map([...explicit, ...inferred]);
+  for (const [index, level] of Object.entries(overrides)) {
+    const block = blocks[Number(index)];
+    if (!block?.text || !/^(p|h[1-6])$/.test(block.node.name)) {
+      throw Object.assign(new Error('Choose a paragraph or heading from the Word preview.'), { status: 400 });
+    }
+    if (!level) headings.delete(Number(index));
+    else headings.set(Number(index), { level, title: inferred.get(Number(index))?.title ?? block.text });
+  }
+  const hasHeadings = headings.size > 0;
+  const preamble = [];
   let containsTable = false;
   let rootCount = 0;
   let current;
 
-  function addSection(rawTitle, level) {
+  function addSection(rawTitle, level, sourceIndex = null, suggested = false) {
     while (parents.length && parents.at(-1).level >= level) parents.pop();
     const parent = parents.at(-1);
     const count = parent ? ++parent.childCount : ++rootCount;
     current = {
       title: rawTitle.slice(0, 200), number: parent ? `${parent.row.number}.${count}` : String(count),
-      depth: parents.length, excerpt: '',
+      depth: parents.length, excerpt: '', sourceIndex, level, suggested,
+      ...(!includeContent ? { paragraphs: [] } : {}),
       ...(includeContent ? { bodyJson: { type: 'doc', content: [] } } : {}),
     };
     rows.push(current);
     parents.push({ level, row: current, childCount: 0 });
   }
 
-  for (const node of elements) {
-    const text = textOf(node).replace(/\s+/g, ' ').trim();
-    const heading = /^h([1-6])$/.exec(node.name);
+  function append({ node, text }, index) {
+    if (current.excerpt.length < 220) current.excerpt = [current.excerpt, text].filter(Boolean).join(' ').slice(0, 220);
+    if (includeContent) current.bodyJson.content.push(...wordBlocks(node));
+    else if (text && /^(p|h[1-6])$/.test(node.name)) current.paragraphs.push({ index, text: text.slice(0, 200) });
+  }
+
+  for (const [index, block] of blocks.entries()) {
+    const { node, text } = block;
+    const heading = headings.get(index);
     const hasImage = node.name === 'img' || (node.name === 'p' && node.children.some((child) => child.name === 'img'));
-    if (heading && text) {
-      addSection(text, Number(heading[1]));
+    if (node.name === 'table') containsTable = true;
+    if (heading) {
+      addSection(heading.title, heading.level, index, heading.suggested);
+      for (const item of preamble.splice(0)) append(blocks[item], item);
+      if (includeContent && heading.title.length > 200) current.bodyJson.content.push(...wordBlocks(node));
     } else if (text || hasImage || (includeContent && current && node.name === 'p')) {
       if (!current) {
+        if (inferred.size && hasHeadings) {
+          preamble.push(index);
+          continue;
+        }
         addSection(hasHeadings ? 'Introduction' : title, 1);
         parents.length = 0;
       }
-      if (current.excerpt.length < 220) current.excerpt = [current.excerpt, text].filter(Boolean).join(' ').slice(0, 220);
-      if (includeContent) current.bodyJson.content.push(...wordBlocks(node));
+      append(block, index);
     }
-    if (node.name === 'table') containsTable = true;
   }
 
   return { rows, hasHeadings, containsTable };
 }
 
-async function convertWordDocument(buffer, title, includeContent = false) {
+async function convertWordDocument(buffer, title, includeContent = false, overrides = {}) {
   const images = [];
   let imageCount = 0;
   let converted;
@@ -167,13 +237,13 @@ async function convertWordDocument(buffer, title, includeContent = false) {
   } catch {
     throw Object.assign(new Error('Could not read this Word file. Upload a valid, unencrypted .docx file within the size limit.'), { status: 400 });
   }
-  const { rows, hasHeadings, containsTable } = proposedSections(converted.value, title, includeContent);
+  const { rows, hasHeadings, containsTable } = proposedSections(converted.value, title, includeContent, overrides);
   if (!rows.length) throw Object.assign(new Error('The Word file has no headings or text to preview.'), { status: 400 });
   return {
     sections: rows,
     ...(includeContent ? { images } : {}),
     warnings: [
-      ...(!hasHeadings ? ['No Word heading styles were found. The text is grouped into one section.'] : []),
+      ...(!hasHeadings ? ['No section headings were selected. The text is grouped into one section.'] : []),
       ...(imageCount && !includeContent ? ['Embedded PNG, JPEG, and WebP images can be imported. Images do not appear in this outline.'] : []),
       ...(includeContent && imageCount > images.length ? ['Some embedded images use unsupported formats and were skipped.'] : []),
       ...(containsTable ? ['Tables are imported as plain-text rows.'] : []),

@@ -43,7 +43,7 @@ const hasVisibilityFields = (fields) => visibilityFields.some((key) => Object.ha
 const visibilityModeFor = (collection) => collection.isHubGuide ? 'hubPermissions' : 'rolesAndUsers';
 // Busboy reports the limit as soon as it reaches this byte count.
 const imageUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: IMAGE_LIMIT + 1, files: 1 } }).single('image');
-const wordUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: WORD_UPLOAD_LIMIT + 1, files: 1, fields: 0 } }).single('document');
+const wordUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: WORD_UPLOAD_LIMIT + 1, files: 1, fields: 1, fieldSize: 16 * 1024 } }).single('document');
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
@@ -685,8 +685,19 @@ function receiveWord(req, res, next) {
   });
 }
 
+function wordHeadingOverrides(req) {
+  let overrides;
+  try { overrides = JSON.parse(req.body?.headingOverrides ?? '{}'); }
+  catch { fail(400, 'Invalid Word outline edits.'); }
+  if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) fail(400, 'Invalid Word outline edits.');
+  const entries = Object.entries(overrides);
+  if (entries.length > 500 || entries.some(([index, level]) => !/^(0|[1-9]\d{0,5})$/.test(index)
+    || !Number.isInteger(level) || level < 0 || level > 6)) fail(400, 'Invalid Word outline edits.');
+  return overrides;
+}
+
 router.post(`${sections}/word-preview`, permit(`${sectionPermission}.add`), receiveWord, handle(async (req, res) => {
-  res.json(await convertWordDocument(req.file.buffer, req.documentationDocument.title));
+  res.json(await convertWordDocument(req.file.buffer, req.documentationDocument.title, false, wordHeadingOverrides(req)));
 }));
 
 router.post(`${sections}/word-import`, permit(`${sectionPermission}.add`), receiveWord, locked(async (req, res) => {
@@ -694,9 +705,10 @@ router.post(`${sections}/word-import`, permit(`${sectionPermission}.add`), recei
   const { importId } = req.query;
   if (typeof importId !== 'string' || !/^[0-9a-f-]{36}$/i.test(importId)) fail(400, 'A valid Word import ID is required.');
   const documentId = req.documentationDocument.id;
-  const { sections: proposed, images, warnings } = await convertWordDocument(req.file.buffer, req.documentationDocument.title, true);
+  const overrides = wordHeadingOverrides(req);
+  const { sections: proposed, images, warnings } = await convertWordDocument(req.file.buffer, req.documentationDocument.title, true, overrides);
   if (proposed.length > 500) fail(400, 'A Word import can contain up to 500 sections.');
-  const fingerprint = createHash('sha256').update(documentId).update(importId).update(req.file.buffer).digest('hex');
+  const fingerprint = createHash('sha256').update(documentId).update(importId).update(req.file.buffer).update(JSON.stringify(overrides)).digest('hex');
   let rootOrder = await nextSectionOrder(documentId, null);
   const parents = [];
   const records = proposed.map((row, index) => {
