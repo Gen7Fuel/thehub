@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -30,14 +30,14 @@ export function WordImportDialog({ path, onClose, onImported }: {
   const [source, setSource] = useState<{ file: File; importId: string } | null>(null)
   const preview = useMutation({
     mutationFn: async ({ file, overrides }: { file: File; overrides: HeadingOverrides }) => {
-      return (await apiClient.post<WordPreview>(`${path}/word-preview`, wordUpload(file, overrides), {
+      return (await documentationService.previewWord<WordPreview>(path, wordUpload(file, overrides), {
         headers: docsHeaders(`${sectionPermission}.add`),
       })).data
     },
   })
   const importing = useMutation({
     mutationFn: async ({ file, importId, overrides }: { file: File; importId: string; overrides: HeadingOverrides }) => {
-      return (await apiClient.post<{ firstSectionId: string; count: number; warnings: string[] }>(`${path}/word-import`, wordUpload(file, overrides), {
+      return (await documentationService.importWord<{ firstSectionId: string; count: number; warnings: string[] }>(path, wordUpload(file, overrides), {
         params: { importId }, headers: docsHeaders(`${sectionPermission}.add`),
       })).data
     },

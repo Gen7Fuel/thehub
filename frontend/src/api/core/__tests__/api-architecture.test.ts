@@ -18,7 +18,67 @@ function sourceFiles(directory: string): string[] {
   })
 }
 
+function directServiceTransport(source: ts.SourceFile): string[] {
+  const violations: string[] = []
+  const isTransport = (target: string) => target === 'axios' || target.startsWith('axios/')
+    || /(?:^|\/)core\/clients(?:\.[cm]?[jt]s)?$/.test(target)
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const typeOnly = ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly
+      const target = node.moduleSpecifier
+      if (!typeOnly && target && ts.isStringLiteral(target) && isTransport(target.text)) {
+        violations.push(`direct transport import ${target.text}`)
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const { expression, arguments: args } = node
+      const name = ts.isIdentifier(expression) ? expression.text
+        : ts.isPropertyAccessExpression(expression) ? expression.name.text : undefined
+      const target = args[0]
+      if ((expression.kind === ts.SyntaxKind.ImportKeyword || name === 'require')
+        && target && ts.isStringLiteral(target) && isTransport(target.text)) {
+        violations.push(`direct transport import ${target.text}`)
+      }
+      const fetchReceiver = ts.isPropertyAccessExpression(expression) ? expression.expression.getText(source) : undefined
+      if (name === 'fetch' && (!fetchReceiver || ['window', 'globalThis', 'self'].includes(fetchReceiver))) {
+        violations.push('direct fetch call')
+      }
+    }
+    if (ts.isNewExpression(node) && /(?:^|\.)XMLHttpRequest$/.test(node.expression.getText(source))) {
+      violations.push('direct XMLHttpRequest call')
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return violations
+}
+
 describe('frontend API architecture', () => {
+  it('keeps feature service HTTP transport inside resource APIs', () => {
+    const apiRoot = path.join(sourceRoot, 'api')
+    const violations = sourceFiles(apiRoot).filter((file) => file.endsWith('.service.ts')).flatMap((file) => {
+      const parsed = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
+      return directServiceTransport(parsed).map((violation) => `${path.relative(sourceRoot, file)}: ${violation}`)
+    })
+    expect(violations, violations.join('\n')).toEqual([])
+  })
+
+  it('catches service transport imports and direct calls while allowing resource and type imports', () => {
+    const code = [
+      "import { resourceApi } from './resource.api'",
+      "import type { AxiosRequestConfig } from 'axios'",
+      'resourceApi.fetch()',
+      "import { apiClient as renamed } from '../core/clients'",
+      "import('axios')",
+      "window.fetch('/api/example')",
+      'new XMLHttpRequest()',
+    ].join('\n')
+    const parsed = ts.createSourceFile('example.service.ts', code, ts.ScriptTarget.Latest, true)
+    expect(directServiceTransport(parsed)).toEqual([
+      'direct transport import ../core/clients', 'direct transport import axios', 'direct fetch call', 'direct XMLHttpRequest call',
+    ])
+  })
+
   it('keeps active Hub and auth-backend HTTP calls inside src/api clients', () => {
     const violations: string[] = []
 

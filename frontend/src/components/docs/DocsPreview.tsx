@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { EditorContent, Extension, useEditor, type JSONContent } from '@tiptap/react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { docsRichText } from './docsRichText'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
 import { docsHeaders, documentHistory, documentPermission, documentPublish, listKey, sectionHistory,
@@ -193,7 +193,7 @@ function useSavedPreview(path: string, current: Version | undefined, permission:
   return useQuery({
     queryKey: listKey(`${path}/revisions/${id ?? ''}`),
     enabled: Boolean(id && id !== 'draft'),
-    queryFn: async ({ signal }) => (await apiClient.get<SavedPreview>(`${path}/revisions/${id}`, {
+    queryFn: async ({ signal }) => (await documentationService.preview<SavedPreview>(`${path}/revisions/${id}`, {
       signal, headers: docsHeaders(current?.status === 'Previous' ? historyPermission : permission),
     })).data,
   })
@@ -223,7 +223,7 @@ function useRestoreDraft(path: string, historyPermission: string, previewPermiss
   const write = useMutation({
     mutationFn: async (version: Version) => {
       const discard = version.status === 'Live'
-      await apiClient.post(
+      await documentationService.changeVersion(
         discard ? `${path}/discard` : `${path}/revisions/${version.id}/restore`,
         discard ? { confirmed: true, liveRevisionId: version.id } : { confirmed: true },
         { headers: docsHeaders(discard ? previewPermission : historyPermission) },
@@ -259,7 +259,7 @@ export function DocumentPreview({ path, archived, onClose }: { path: string; arc
   const [note, setNote] = useState('')
   const draft = useQuery({
     queryKey: listKey(previewPath),
-    queryFn: async ({ signal }) => (await apiClient.get<SavedPreview & { versions: Version[] }>(previewPath, {
+    queryFn: async ({ signal }) => (await documentationService.preview<SavedPreview & { versions: Version[] }>(previewPath, {
       signal, headers: docsHeaders(permission),
     })).data,
   })
@@ -267,14 +267,14 @@ export function DocumentPreview({ path, archived, onClose }: { path: string; arc
   const current = versions.find((item) => item.id === selectedId) ?? versions[0]
   const historical = useSavedPreview(previewPath, current, permission, documentHistory)
   const reviewing = useMutation({
-    mutationFn: async () => (await apiClient.post<Review>(`${previewPath}/review`, undefined, {
+    mutationFn: async () => (await documentationService.changeVersion<Review>(`${previewPath}/review`, undefined, {
       headers: docsHeaders(documentPublish),
     })).data,
     onSuccess: (value) => { setReview(value); setNote('') },
   })
   const publishing = useMutation({
     mutationFn: async ({ token, revisionNote }: { token: string; revisionNote: string }) =>
-      (await apiClient.post<Version>(`${previewPath}/publish`, { token, revisionNote }, {
+      (await documentationService.changeVersion<Version>(`${previewPath}/publish`, { token, revisionNote }, {
         headers: docsHeaders(documentPublish),
       })).data,
     onSuccess: async (value) => {
@@ -408,7 +408,7 @@ export function SectionPreview({ sections, path, unsaved, archived, onClose }: {
   const permission = `${sectionPermission}.preview`
   const metadata = useQuery({
     queryKey: ['docs', 'section-versions', path],
-    queryFn: async ({ signal }) => (await apiClient.get<{ versions: Version[]; draftLabel: string }>(path, {
+    queryFn: async ({ signal }) => (await documentationService.versionHistory<{ versions: Version[]; draftLabel: string }>(path, {
       signal, headers: docsHeaders(permission),
     })).data,
   })

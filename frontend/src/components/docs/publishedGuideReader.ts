@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 
 export const documentationUpdateWindow = 7 * 24 * 60 * 60 * 1000
 
@@ -26,7 +26,7 @@ export function useGuideIndex(pathname: string, userId: string | undefined) {
       active?.abort()
       const controller = new AbortController()
       active = controller
-      void apiClient.get<GuideSummary[]>('/documentation-reader/guides', {
+      void documentationService.guideUpdates<GuideSummary[]>({
         params: { url }, signal: controller.signal,
       }).then(({ data }) => {
         if (!controller.signal.aborted) setResult({ key, guides: data })

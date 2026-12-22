@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChevronRight, FileText } from 'lucide-react'
 import type { JSONContent } from '@tiptap/react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { PreviewPaper } from './DocsPreview'
 import type { GuideContext } from './publishedGuideReader'
 
@@ -37,7 +37,7 @@ export default function PublishedGuideDialog({ context, sessionKey, onClose }: {
   const catalog = useQuery({
     queryKey: ['published-guide-catalog', sessionKey],
     gcTime: 0,
-    queryFn: async ({ signal }) => (await apiClient.get<CatalogGuide[]>('/documentation-reader/catalog', { params: context, signal })).data,
+    queryFn: async ({ signal }) => (await documentationService.guideCatalog<CatalogGuide[]>({ params: context, signal })).data,
     retry: false,
     refetchInterval: 60_000,
   })
@@ -51,7 +51,7 @@ export default function PublishedGuideDialog({ context, sessionKey, onClose }: {
     queryKey: ['published-guide', sessionKey, guideId],
     gcTime: 0,
     enabled: Boolean(guideId),
-    queryFn: async ({ signal }) => (await apiClient.get<PublishedGuide>(path, { params: context, signal })).data,
+    queryFn: async ({ signal }) => (await documentationService.readPublished<PublishedGuide>(path, { params: context, signal })).data,
     retry: false,
     refetchInterval: 60_000,
   })

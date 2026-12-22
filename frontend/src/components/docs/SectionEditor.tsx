@@ -4,7 +4,7 @@ import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap
 import { Eye } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { DocumentationImageUpload } from './DocumentationImage'
 import { docsRichText } from './docsRichText'
 import { docsHeaders, sectionPermission } from './documentation'
@@ -102,7 +102,7 @@ export function SectionEditor({ initial, number, busy, readOnly, readOnlyLabel, 
     const body = new FormData()
     body.append('image', file)
     try {
-      const { data } = await apiClient.post<{ imageId: string }>(imageUploadPath, body, {
+      const { data } = await documentationService.uploadImage(imageUploadPath, body, {
         signal: controller.signal, headers: docsHeaders(`${sectionPermission}.edit`),
       })
       uploadResults.current.set(uploadId, { imageId: data.imageId })

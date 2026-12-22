@@ -1,4 +1,4 @@
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SectionDraft } from './SectionEditor'
 import { useAuth } from '@/context/AuthContext'
@@ -43,7 +43,7 @@ function listPermission(path: string) {
 export function useDocsList<T>(path: string, enabled = true, permission = listPermission(path)) {
   return useQuery({
     queryKey: listKey(path), enabled,
-    queryFn: async ({ signal }) => (await apiClient.get<T[]>(path, { signal, headers: docsHeaders(permission) })).data,
+    queryFn: async ({ signal }) => (await documentationService.listDrafts<T[]>(path, { signal, headers: docsHeaders(permission) })).data,
   })
 }
 
@@ -54,7 +54,7 @@ export function useDocsWrite(path: string) {
       method: 'post' | 'patch' | 'delete'; id?: string; data?: object; permission?: string
     }) => {
       const action = method === 'delete' || id?.endsWith('/restore') ? 'archive' : method === 'post' ? 'add' : 'edit'
-      return (await apiClient.request<{ _id: string }>({
+      return (await documentationService.writeDraft<{ _id: string }>({
         method, url: id ? `${path}/${id}` : path, data,
         headers: docsHeaders(permission ?? `${listPermission(path)}.${action}`),
       })).data

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { docsHeaders, type VisibilityMode, type VisibilityRestriction } from './documentation'
@@ -106,7 +106,7 @@ export function VisibilityPicker({ mode, value, onChange, permission, parentStat
 }) {
   const options = useQuery({
     queryKey: ['docs', 'visibility-options', permission, sectionId, documentId, collectionId],
-    queryFn: async ({ signal }) => (await apiClient.get<VisibilityOptions>('/documentation/visibility-options', {
+    queryFn: async ({ signal }) => (await documentationService.visibilityOptions<VisibilityOptions>({
       signal, headers: docsHeaders(permission),
       params: { sectionId, documentId, collectionId },
     })).data,

@@ -27,6 +27,9 @@ vi.mock('@/context/AuthContext', () => ({
 
 vi.mock('@/lib/websocket', () => ({ getSocket: () => mockSocket }))
 vi.mock('@/lib/orderRecIndexedDB', () => ({ clearLocalDB: vi.fn() }))
+vi.mock('@/components/docs/PublishedGuideDialog', () => ({
+  default: () => <div role="dialog" aria-label="Hub User Guide" />,
+}))
 
 // Keep `cn` real — ui/button builds every className through it.
 vi.mock('@/lib/utils', async (importOriginal) => ({
@@ -55,7 +58,7 @@ const FULL_ACCESS = {
   passwordReset: true,
 }
 
-// The mobile panel and the Help dialog both carry role="dialog"; the panel is
+// The mobile panel and the documentation dialog both carry role="dialog"; the panel is
 // the one labelled "Menu".
 const queryPanel = () => screen.queryByRole('dialog', { name: 'Menu' })
 const getPanel = () => screen.getByRole('dialog', { name: 'Menu' })
@@ -131,7 +134,7 @@ describe('Navbar mobile menu', () => {
     openMenu()
     const rows = within(getPanel()).getAllByRole('button')
 
-    expect(rows.map((r) => r.textContent)).toEqual(['Help', 'Logout'])
+    expect(rows.map((r) => r.textContent)).toEqual(['Documentation', 'Logout'])
   })
 
   it('shows every item, in navbar order, when the user has all permissions', () => {
@@ -144,7 +147,7 @@ describe('Navbar mobile menu', () => {
     expect(rows.map((r) => r.textContent)).toEqual([
       'Show Fuel Price TickerOff',
       'Notifications',
-      'Help',
+      'Documentation',
       'Dashboard',
       'Settings',
       'Reset Password',
@@ -256,14 +259,13 @@ describe('Navbar mobile menu', () => {
     expect(screen.queryByTestId('mobile-menu-unread-dot')).not.toBeInTheDocument()
   })
 
-  it('closes the menu and opens the help dialog from the help item', async () => {
+  it('closes the menu and opens the reader from the Documentation item', async () => {
     render(<Navbar />)
 
     openMenu()
-    fireEvent.click(within(getPanel()).getByRole('button', { name: 'Help' }))
+    fireEvent.click(within(getPanel()).getByRole('button', { name: 'Documentation' }))
 
-    // Titled from the current route ('/po' per the useLocation mock).
-    expect(await screen.findByText('Purchase Orders')).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: 'Hub User Guide' }, { timeout: 5000 })).toBeInTheDocument()
     await waitFor(() => expect(queryPanel()).not.toBeInTheDocument())
   })
 })

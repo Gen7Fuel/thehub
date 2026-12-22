@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Node, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { docsHeaders } from './documentation'
 
 function DocumentationImageView({ node, editor, updateAttributes, extension }: NodeViewProps) {
@@ -22,8 +22,8 @@ function DocumentationImageView({ node, editor, updateAttributes, extension }: N
       setFailed(true)
       return
     }
-    apiClient.get<Blob>(imagePath, {
-      responseType: 'blob', signal: controller.signal, headers: imagePermission ? docsHeaders(imagePermission) : undefined,
+    documentationService.readImage(imagePath, {
+      signal: controller.signal, headers: imagePermission ? docsHeaders(imagePermission) : undefined,
     }).then(({ data }) => {
       if (controller.signal.aborted) return
       objectUrl = URL.createObjectURL(data)

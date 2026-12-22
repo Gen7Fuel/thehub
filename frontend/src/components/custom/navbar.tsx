@@ -241,12 +241,12 @@ export default function Navbar() {
       show: !!access?.notification?.value,
       badge: unreadCount,
     },
-    {
-      key: 'help',
-      icon: HelpCircle,
-      label: 'Help',
-      onSelect: () => setIsHelpOpen(true),
-    },
+    // {
+    //   key: 'help',
+    //   icon: HelpCircle,
+    //   label: 'Help',
+    //   onSelect: () => setIsHelpOpen(true),
+    // },
     {
       key: 'published-guide',
       icon: BookOpen,

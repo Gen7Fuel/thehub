@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { createFileRoute, Link, useLocation } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { useAuth } from "@/context/AuthContext"
-import { apiClient } from "@/api/core/clients"
+import { documentationService } from '@/api/documentation/documentation.service'
 import { documentationUpdateWindow } from "@/components/docs/publishedGuideReader"
 import { auditTrackerService } from "@/api/audit-tracker/audit-tracker.service"
 import { hasAuditTrackerAccess, hasAuditTrackerPermission } from "@/lib/auditTrackerPermissions"
@@ -98,9 +98,7 @@ function App() {
       active?.abort()
       const controller = new AbortController()
       active = controller
-      void apiClient.get<{ kind: 'New' | 'Updated'; at: number } | null>('/documentation-reader/library/activity', {
-        signal: controller.signal,
-      }).then(({ data }) => {
+      void documentationService.libraryActivity<{ kind: 'New' | 'Updated'; at: number } | null>(controller.signal).then(({ data }) => {
         if (controller.signal.aborted) return
         window.clearTimeout(expiry)
         setDocActivity(data ? { key: activityKey, kind: data.kind } : null)

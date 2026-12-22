@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { Button } from '@/components/ui/button'
 import { collectionsPath, docsHeaders, documentPermission, listKey, orderedSections, sectionPermission,
   type Collection, type Document, type Section, type OutlineSection } from './documentation'
@@ -24,7 +24,7 @@ export function CopySectionPicker({ collections, currentDocument, currentOutline
     queryFn: async ({ signal }) => {
       const groups = await Promise.all(collections.filter((collection) => !collection.archivedAt).map(async (collection) => {
         const path = `${collectionsPath}/${collection._id}/documents`
-        const { data } = await apiClient.get<Document[]>(path, { signal, headers: docsHeaders(documentPermission) })
+        const { data } = await documentationService.listDrafts<Document[]>(path, { signal, headers: docsHeaders(documentPermission) })
         return data.filter((item) => item._id !== currentDocument._id && !item.archivedAt).map((item) => ({
           ...item, collectionName: collection.name, sectionsPath: `${path}/${item._id}/sections`,
         }))
@@ -36,7 +36,7 @@ export function CopySectionPicker({ collections, currentDocument, currentOutline
   const sourceSections = useQuery({
     queryKey: listKey(sourcePath),
     enabled: Boolean(browse && sourceDocument),
-    queryFn: async ({ signal }) => (await apiClient.get<Section[]>(sourcePath, { signal, headers: docsHeaders(sectionPermission) })).data,
+    queryFn: async ({ signal }) => (await documentationService.listDrafts<Section[]>(sourcePath, { signal, headers: docsHeaders(sectionPermission) })).data,
   })
   const options = (browse ? orderedSections(sourceSections.data ?? []) : currentOutline).filter((item) => !item.readOnly)
   const selected = options.find((item) => item._id === selectedId)

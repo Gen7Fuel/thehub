@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { JSONContent } from '@tiptap/react'
 import { ArrowLeft, BookOpen, Download, FileText, Folder, ListTree } from 'lucide-react'
 import { toast } from 'sonner'
-import { apiClient } from '@/api/core/clients'
+import { documentationService } from '@/api/documentation/documentation.service'
 import { Button } from '@/components/ui/button'
 import { PreviewPaper } from '@/components/docs/DocsPreview'
 import { useAuth } from '@/context/AuthContext'
@@ -49,7 +49,7 @@ function DocReader({ userId, canDownload }: { userId?: string; canDownload: bool
   const library = useQuery({
     queryKey: ['doc-reader-library', userId],
     gcTime: 0,
-    queryFn: async ({ signal }) => (await apiClient.get<LibraryCollection[]>(libraryPath, { signal })).data,
+    queryFn: async ({ signal }) => (await documentationService.libraryCatalog<LibraryCollection[]>(signal)).data,
     retry: false,
     refetchInterval: 60_000,
   })
@@ -132,7 +132,7 @@ function ReaderDocument({ documentId, userId, canDownload }: {
   const preview = useQuery({
     queryKey: ['doc-reader-document', userId, documentId],
     gcTime: 0,
-    queryFn: async ({ signal }) => (await apiClient.get<PublishedDocument>(path, { signal })).data,
+    queryFn: async ({ signal }) => (await documentationService.readPublished<PublishedDocument>(path, { signal })).data,
     retry: false,
     refetchInterval: 60_000,
   })
@@ -146,7 +146,7 @@ function ReaderDocument({ documentId, userId, canDownload }: {
     setExporting(true)
     try {
       const date = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Toronto' })
-      const { data } = await apiClient.get<Blob>(`${path}/pdf`, { responseType: 'blob' })
+      const { data } = await documentationService.exportPdf(path)
       const url = URL.createObjectURL(data)
       const link = window.document.createElement('a')
       link.href = url
