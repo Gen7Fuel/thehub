@@ -163,6 +163,38 @@ async function syncScheduledInstances(trx, newlyInsertedItems, removedItemIds, t
 }
 
 async function runSanitizeItemBk() {
+  const prefix = '[Item Book reconciliation]';
+  const startedAt = Date.now();
+  let stage;
+  let details;
+  const setStage = (nextStage, nextDetails = {}, logStart = true) => {
+    stage = nextStage;
+    details = nextDetails;
+    if (logStart) {
+      console.log(prefix, stage, { ...details, elapsedMs: Date.now() - startedAt });
+    }
+  };
+
+  try {
+    await reconcileItemBook(setStage);
+  } catch (error) {
+    console.error(prefix, 'Failed', {
+      stage,
+      ...details,
+      elapsedMs: Date.now() - startedAt,
+      errorName: error?.name,
+      errorCode: error?.code,
+      table: error?.table,
+      column: error?.column,
+      constraint: error?.constraint,
+      routine: error?.routine,
+    });
+    throw error;
+  }
+}
+
+async function reconcileItemBook(setStage) {
+  setStage('Read Azure SQL and MongoDB inputs');
   console.log("--- Starting Saturday Morning Item Sanitization Protocol ---");
   cronLog.info('Reading the upstream Item Book and location mappings');
   const db = getPg();
@@ -205,7 +237,7 @@ async function runSanitizeItemBk() {
   const categoryDictionary = new Map(mongoCategories.map(cat => [Number(cat.Number), cat.Name]));
 
   // 4. Fetch all current Postgres records into memory
-  console.log("Downloading active Postgres backup map...");
+  setStage('Read PostgreSQL item_bk', { sourceRows, locations: mongoLocations.length });
   const pgItems = await db("item_bk")
                   .select("id", "site", "upc", "gtin", "upc_barcode", "description", 
                           "retail", "vendor_id", "vendor_name", "category_id", "department_id", 
@@ -216,23 +248,46 @@ async function runSanitizeItemBk() {
 
   const rowsToInsert = [];
   const rowsToUpdate = [];
-  const trackedAzureKeys = new Set();
+  const sourceItemsByKey = new Map();
   let categoryUpdates = 0;
   let unmatchedSourceRows = 0;
+  let duplicateSourceRows = 0;
+  let updatesWithoutId = 0;
+  const stationCounts = new Map([...locationMap.keys()].map(stationSk => [
+    stationSk, { stationSk, mapped: true, sourceRows: 0, inserts: 0, updates: 0 },
+  ]));
+  setStage('Deduplicate Azure SQL rows', { sourceRows });
 
-  // 5. Process Azure SQL dataset against Postgres records map
+  // A Master_Item join can return several rows for the same station and UPC.
   for (const item of azureData) {
     const upc = item?.UPC != null ? String(item.UPC) : null;
     const stationSk = item?.Station_SK != null ? String(item.Station_SK) : null;
     const mongoSiteId = locationMap.get(stationSk);
+    if (!stationCounts.has(stationSk)) {
+      stationCounts.set(stationSk, {
+        stationSk, mapped: false, sourceRows: 0, inserts: 0, updates: 0,
+      });
+    }
+    const station = stationCounts.get(stationSk);
+    station.sourceRows++;
     if (!upc || !stationSk || !mongoSiteId) {
       unmatchedSourceRows++;
       continue;
     }
 
     const azureKey = `${mongoSiteId}_${upc}`;
-    trackedAzureKeys.add(azureKey);
+    if (sourceItemsByKey.has(azureKey)) {
+      duplicateSourceRows++;
+      continue;
+    }
+    sourceItemsByKey.set(azureKey, { item, upc, stationSk, mongoSiteId });
+  }
 
+  setStage('Build change plan', {
+    sourceRows, uniqueSourceRows: sourceItemsByKey.size, duplicateSourceRows, postgresRows: pgItems.length,
+  });
+  for (const [azureKey, { item, upc, stationSk, mongoSiteId }] of sourceItemsByKey) {
+    const station = stationCounts.get(stationSk);
     const gtin = item?.GTIN != null ? String(item.GTIN) : null;
     const categoryId = toNullableNumber(item?.categoryId);
 
@@ -247,6 +302,7 @@ async function runSanitizeItemBk() {
       if (existingName !== item.categoryName) {
         console.log(`[CATEGORY MISMATCH] ID ${categoryId}: Syncing Mongo value to "${item.categoryName}"`);
 
+        setStage('Update MongoDB product category', { stationSk, categoryId }, false);
         await ProductCategory.updateOne(
           { Number: categoryId },
           { $set: { Name: item.categoryName } },
@@ -255,6 +311,7 @@ async function runSanitizeItemBk() {
 
         categoryDictionary.set(categoryId, item.categoryName);
         categoryUpdates++;
+        setStage('Build change plan', {}, false);
         cronLog.info('Updated MongoDB product category', { categoryId });
       }
     }
@@ -289,8 +346,8 @@ async function runSanitizeItemBk() {
         sync_date: db.fn.now()
       };
 
+      station.inserts++;
       rowsToInsert.push(newRow);
-      pgMap.set(azureKey, newRow);
     } else {
       // SCENARIO B: Item exists in both -> VERIFY AND CORRECT SHIFTS
       
@@ -319,6 +376,8 @@ async function runSanitizeItemBk() {
         !isSameNum(match.pk_in_crt, targetPkInCrt);
 
       if (hasChanged) {
+        station.updates++;
+        if (match.id == null) updatesWithoutId++;
         rowsToUpdate.push({
           id: match.id,
           gtin,
@@ -350,7 +409,7 @@ async function runSanitizeItemBk() {
   const logEntriesToInsert = [];
 
   for (const [key, pgItem] of pgMap.entries()) {
-    if (!trackedAzureKeys.has(key) && pgItem.active !== false) {
+    if (!sourceItemsByKey.has(key) && pgItem.active !== false) {
       idsToRemove.push(pgItem.id);
       logEntriesToInsert.push({
         upc: pgItem.upc,
@@ -367,13 +426,22 @@ async function runSanitizeItemBk() {
   const plan = { inserts: rowsToInsert.length, updates: rowsToUpdate.length, softDeletes: idsToRemove.length };
   cronLog.info('Item Book changes planned', { ...plan, categoryUpdates, unmatchedSourceRows });
 
-  let newlyInsertedItemsWithIds = [];
+  console.log('[Item Book reconciliation] Station coverage', {
+    stations: [...stationCounts.values()],
+    unmatchedSourceRows,
+    duplicateSourceRows,
+    updatesWithoutId,
+  });
+
+  const newlyInsertedItemsWithIds = [];
 
   // Execute all mutations and sync logic inside a transaction wrapper
+  setStage('Begin PostgreSQL transaction', plan);
   await db.transaction(async (trx) => {
 
     // 1. Execute Soft Deletions and Logs
     if (idsToRemove.length > 0) {
+      setStage('Soft-delete PostgreSQL items', { rows: idsToRemove.length });
       await trx("item_bk")
         .whereIn("id", idsToRemove)
         .update({ 
@@ -384,7 +452,10 @@ async function runSanitizeItemBk() {
         });
 
       const logChunks = chunkArray(logEntriesToInsert, 200);
-      for (const batch of logChunks) {
+      for (const [index, batch] of logChunks.entries()) {
+        setStage('Insert PostgreSQL deletion logs', {
+          batch: index + 1, batches: logChunks.length, rows: batch.length,
+        }, index === 0);
         await trx("deleted_items_log").insert(batch);
       }
       console.log(`Successfully soft-deleted ${idsToRemove.length} records and wrote to logs.`);
@@ -393,7 +464,10 @@ async function runSanitizeItemBk() {
     // 2. Execute Inserts and capture returned IDs with filter fields
     if (rowsToInsert.length > 0) {
       const insertChunks = chunkArray(rowsToInsert, 200);
-      for (const batch of insertChunks) {
+      for (const [index, batch] of insertChunks.entries()) {
+        setStage('Insert PostgreSQL items', {
+          batch: index + 1, batches: insertChunks.length, rows: batch.length,
+        }, index === 0);
         const insertedBatch = await trx("item_bk")
           .insert(batch)
           .returning([
@@ -417,15 +491,22 @@ async function runSanitizeItemBk() {
 
     // 3. Execute Updates
     if (rowsToUpdate.length > 0) {
-      for (const row of rowsToUpdate) {
+      for (const [index, row] of rowsToUpdate.entries()) {
         const { id, ...data } = row;
+        setStage('Update PostgreSQL items', {
+          row: index + 1, rows: rowsToUpdate.length, itemId: id ?? null,
+        }, index % 1000 === 0);
         await trx("item_bk").where({ id }).update(data);
       }
       console.log(`Successfully updated ${rowsToUpdate.length} existing records in item_bk.`);
     }
 
     // 4. Run Scheduled Instance Synchronization Protocol
+    setStage('Sync upcoming cycle counts', {
+      insertedItems: newlyInsertedItemsWithIds.length, removedItems: idsToRemove.length,
+    });
     await syncScheduledInstances(trx, newlyInsertedItemsWithIds, idsToRemove, todayDateStr);
+    setStage('Commit PostgreSQL transaction');
   });
 
   console.log("Sanitization complete.");
