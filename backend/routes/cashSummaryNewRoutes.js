@@ -1118,6 +1118,13 @@ router.post('/lottery', async (req, res) => {
   }
 })
 
+/** Empty string or invalid number becomes undefined */
+function norm(v) {
+  if (v === '' || v == null) return undefined
+  const n = Number(v)
+  return Number.isNaN(n) ? undefined : n
+}
+
 function startEndOfYmd(ymd) {
   const [yy, mm, dd] = String(ymd).split('-').map(Number)
   const start = new Date(yy, (mm || 1) - 1, dd || 1, 0, 0, 0, 0)
