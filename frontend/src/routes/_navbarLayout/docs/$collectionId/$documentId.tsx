@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createFileRoute, Outlet, useNavigate, useParams } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from '@dnd-kit/core'
@@ -36,6 +36,9 @@ function DocumentWorkspace() {
   const cache = useQueryClient()
   const [filter, setFilter] = useState('')
   const [creating, setCreating] = useState(false)
+  const [branchOverrides, setBranchOverrides] = useState<{ selection?: string; branches: Map<string, boolean> }>(
+    () => ({ branches: new Map() }),
+  )
   const [importing, setImporting] = useState(false)
   const collections = useDocsList<Collection>(collectionsPath, false).data ?? []
   const collection = collections.find((item) => item._id === collectionId)
@@ -49,7 +52,23 @@ function DocumentWorkspace() {
   const write = useDocsWrite(path)
   const readOnly = Boolean(collection?.archivedAt || document?.archivedAt)
   const outline = useMemo(() => orderedSections(sections.data ?? [], readOnly), [sections.data, readOnly])
+  const activePath = useMemo(() => {
+    const byId = new Map(outline.map((section) => [section._id, section]))
+    const path = new Set<string>()
+    for (let item = sectionId ? byId.get(sectionId) : undefined; item && !path.has(item._id);
+      item = item.parentSectionId ? byId.get(item.parentSectionId) : undefined) {
+      path.add(item._id)
+    }
+    return path
+  }, [outline, sectionId])
   const query = filter.trim().toLowerCase()
+  useEffect(() => {
+    setBranchOverrides((current) => current.selection === sectionId ? current : { selection: sectionId, branches: new Map() })
+  }, [sectionId])
+  const collapsed = new Set(outline.filter((item) => {
+    const override = branchOverrides.selection === sectionId ? branchOverrides.branches.get(item._id) : undefined
+    return !(override ?? (Boolean(query) || (item._id !== sectionId && activePath.has(item._id))))
+  }).map((item) => item._id))
   const visible = useMemo(() => {
     if (!query) return groupSections(outline)
     const matches = new Set<string>()
@@ -126,6 +145,11 @@ function DocumentWorkspace() {
           ),
         })} onDragEnd={({ active, over }) => { if (over) void reorder(String(active.id), String(over.id)) }}>
           <SectionOutline siblingsByParent={visible} parentId={null} selectedId={sectionId ?? ''}
+            activePath={activePath} collapsed={collapsed} onToggle={(id) => setBranchOverrides((previous) => {
+              const branches = new Map(previous.selection === sectionId ? previous.branches : undefined)
+              branches.set(id, collapsed.has(id))
+              return { selection: sectionId, branches }
+            })}
             busy={write.isPending} canReorder={canSort && !query} onSelect={openSection} />
         </DndContext>
       </DocsPane>
