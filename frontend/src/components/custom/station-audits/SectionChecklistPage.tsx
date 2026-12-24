@@ -67,6 +67,10 @@ function ChecklistResponseCard({
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [descriptionOpen, setDescriptionOpen] = useState(false)
+  const [referenceImageIndex, setReferenceImageIndex] = useState<number | null>(null)
+  const referenceImages = checklist.referenceImages ?? []
+  const referencePosition = referenceImageIndex === null ? null : Math.min(referenceImageIndex, referenceImages.length - 1)
+  const referenceImage = referencePosition === null ? undefined : referenceImages[referencePosition]
   const [imagesOpen, setImagesOpen] = useState(false)
   const [resolutionQuestionOpen, setResolutionQuestionOpen] = useState(false)
   const [resolutionCommentOpen, setResolutionCommentOpen] = useState(false)
@@ -173,6 +177,11 @@ function ChecklistResponseCard({
                   <Info className="h-4 w-4" />
                 </Button>
               )}
+              {referenceImages.length > 0 && (
+                <Button type="button" variant="ghost" size="icon" onClick={() => setReferenceImageIndex(0)} aria-label="View checklist reference images" className="h-7 w-7 shrink-0 text-slate-500">
+                  <Images className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              )}
             </div>
           </div>
           {checked ? <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-600" /> : <CircleDashed className="h-6 w-6 shrink-0 text-slate-300" />}
@@ -238,6 +247,28 @@ function ChecklistResponseCard({
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>{checklist.item}</DialogTitle></DialogHeader>
           <p className="whitespace-pre-wrap text-sm leading-6 text-slate-600">{checklist.description}</p>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(referenceImage)} onOpenChange={(open) => { if (!open) setReferenceImageIndex(null) }}>
+        <DialogContent className="sm:max-w-2xl">
+          {referenceImage && referencePosition !== null && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Reference images</DialogTitle>
+              </DialogHeader>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="icon" className="shrink-0" aria-label="Previous reference image" disabled={referencePosition === 0} onClick={() => setReferenceImageIndex(referencePosition - 1)}>
+                  <ChevronLeft />
+                </Button>
+                <img src={photoUrl(referenceImage)} alt={`Checklist reference image ${referencePosition + 1}`} className="max-h-[60vh] min-w-0 flex-1 object-contain" />
+                <Button type="button" variant="outline" size="icon" className="shrink-0" aria-label="Next reference image" disabled={referencePosition === referenceImages.length - 1} onClick={() => setReferenceImageIndex(referencePosition + 1)}>
+                  <ChevronRight />
+                </Button>
+              </div>
+              <p className="text-center text-sm text-slate-600" aria-live="polite">{referencePosition + 1} of {referenceImages.length}</p>
+            </>
+          )}
         </DialogContent>
       </Dialog>
 

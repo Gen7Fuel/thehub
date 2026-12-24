@@ -34,6 +34,7 @@ const StationAuditChecklistSchema = new mongoose.Schema(
     requestOrderEnabled: { type: Boolean, default: false },
     suppliesVendor: { type: String, trim: true, default: "" },
     assignedSites: [{ type: mongoose.Schema.Types.ObjectId, ref: "Location" }],
+    referenceImages: { type: [String], default: [] },
     active: { type: Boolean, default: true },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     // Only migrated checklists carry legacy identifiers. Manual checklists must

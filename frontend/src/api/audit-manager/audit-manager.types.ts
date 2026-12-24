@@ -220,6 +220,7 @@ export interface AuditManagerChecklistDetail {
   requestOrderEnabled: boolean
   suppliesVendor: string
   assignedSites: AuditManagerSite[]
+  referenceImages?: string[]
   active: boolean
   createdAt: string
   updatedAt: string
@@ -255,6 +256,7 @@ export type AuditManagerChecklistUpdate =
   | { followUp: boolean }
   | { commentRequired: boolean }
   | { assignedSites: string[] }
+  | { referenceImages: string[] }
   | { orderConfiguration: { enabled: boolean; vendor: string } }
   | { active: boolean }
 
@@ -276,7 +278,7 @@ export interface AuditManagerChecklistCreate {
 export type AuditManagerChecklistUpdateField =
   | 'item' | 'description' | 'category' | 'frequency' | 'auditTypes'
   | 'department' | 'statusOptionSet' | 'followUp'
-  | 'commentRequired' | 'assignedSites' | 'orderConfiguration' | 'active'
+  | 'commentRequired' | 'assignedSites' | 'referenceImages' | 'orderConfiguration' | 'active'
 
 export interface AuditManagerChecklistUpdateResult {
   checklist: AuditManagerChecklistDetail

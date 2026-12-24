@@ -59,6 +59,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { auditManagerService } from "@/api/audit-manager/audit-manager.service";
+import { ChecklistReferenceImages } from "@/components/custom/station-audits/ChecklistReferenceImages";
 import type {
   AuditManagerChecklistDetail,
   AuditManagerChecklistCreate,
@@ -264,6 +265,7 @@ function ChecklistSectionPage() {
       followUp: selected.followUp,
       commentRequired: selected.commentRequired,
       assignedSites: selected.assignedSites.map((site) => site._id),
+      referenceImages: selected.referenceImages ?? [],
       orderConfiguration: {
         enabled: selected.requestOrderEnabled,
         vendor: selected.suppliesVendor || "",
@@ -308,9 +310,14 @@ function ChecklistSectionPage() {
             result.checklist,
         );
       }
+      return true;
     } catch (requestError) {
       if (isApiError(requestError) && requestError.status === 403)
         return void navigate({ to: "/no-access" });
+      if (field === "referenceImages") {
+        toast.error(isApiError(requestError) ? requestError.message : "Unable to save reference images.");
+        return false;
+      }
       setSaveError(
         isApiError(requestError)
           ? requestError.message
@@ -661,6 +668,7 @@ function ChecklistSectionPage() {
               canEdit={canEdit}
               canUpdateActiveStatus={canUpdateActiveStatus}
               onEdit={beginEdit}
+              onSaveReferenceImages={(images) => updateChecklist("referenceImages", images)}
             />
           )}
         </DialogContent>
@@ -1007,12 +1015,14 @@ function ChecklistDetails({
   canEdit,
   canUpdateActiveStatus,
   onEdit,
+  onSaveReferenceImages,
 }: {
   checklist: AuditManagerChecklistDetail;
   section: AuditManagerSection | null;
   canEdit: boolean;
   canUpdateActiveStatus: boolean;
   onEdit: (field: AuditManagerChecklistUpdateField, value?: boolean) => void;
+  onSaveReferenceImages: (images: string[]) => Promise<boolean | undefined>;
 }) {
   return (
     <>
@@ -1111,6 +1121,12 @@ function ChecklistDetails({
             ))}
           </div>
         </Meta>
+        <ChecklistReferenceImages
+          key={checklist._id}
+          images={checklist.referenceImages ?? []}
+          canEdit={canEdit}
+          onSave={onSaveReferenceImages}
+        />
         <div className="grid gap-3 sm:grid-cols-2">
           <BooleanToggleMeta
             label="Follow-up required"
@@ -1378,6 +1394,7 @@ const checklistFieldHelp = {
   auditTypes: "Choose who sees the checklist at its assigned sites. Store is for station staff and Visitor is for visiting auditors. Select both to show it in both audits where supported.",
   statusOptionSet: "This determines the answers auditors can choose when completing this item. Changing it updates the choices for future submissions.",
   assignedSites: "This controls which stations see the checklist. You can choose from the sites assigned to this section.",
+  referenceImages: "Attach photos that illustrate what to check or show an example of the expected result.",
   followUp: "When enabled, auditors recording an issue are asked if it’s already resolved. If they say yes, they must explain how it was resolved. Order checklists skip this prompt.",
   commentRequired: "When enabled, auditors must enter a comment before marking the checklist complete at any assigned site.",
   orderConfiguration: "When enabled, store staff can request an order from the selected supplier. The order is queued when they mark the checklist complete with the order selected.",
@@ -1549,6 +1566,7 @@ function fieldLabel(field: AuditManagerChecklistUpdateField) {
       followUp: "follow-up requirement",
       commentRequired: "comment requirement",
       assignedSites: "assigned sites",
+      referenceImages: "reference images",
       orderConfiguration: "order creation",
       active: "status",
     } as const

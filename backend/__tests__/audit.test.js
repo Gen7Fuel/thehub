@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest'
 import mongoose from 'mongoose'
 // Import models directly — no DB connection required for schema validation tests.
 // Do NOT import config/db.js here.
-import AuditTemplate from '../models/audit/auditTemplate.js'
-import AuditInstance from '../models/audit/auditInstance.js'
-import AuditItem from '../models/audit/auditItem.js'
-import SelectTemplate from '../models/audit/selectTemplate.js'
+import AuditTemplate from '../manual/legacy-audit-models/auditTemplate.js'
+import AuditInstance from '../manual/legacy-audit-models/auditInstance.js'
+import AuditItem from '../manual/legacy-audit-models/auditItem.js'
+import SelectTemplate from '../manual/legacy-audit-models/selectTemplate.js'
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 

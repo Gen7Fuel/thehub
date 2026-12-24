@@ -1,113 +1,68 @@
 const cron = require('../runtime/scheduler').forModule('auditIssueReportCron');
 const { cronLog } = require('../runtime/cronRunContext');
 const { emailQueue } = require("../queues/emailQueue");
-const AuditItem = require('../models/audit/auditItem');
-const AuditInstance = require('../models/audit/auditInstance');
-const AuditTemplate = require('../models/audit/auditTemplate');
+const { StationAuditIssue, StationAuditIssueActivity } = require('../models/station-audits');
 const ExcelJS = require('exceljs');
-const path = require('path');
-const fs = require('fs');
-const dayjs = require('dayjs');
-const isoWeek = require('dayjs/plugin/isoWeek');
-dayjs.extend(isoWeek);
+const { DateTime } = require('luxon');
 
-
-/**
- * Normalizes periodKey based on your generator logic
- */
 function normalizePeriod(key, frequency) {
   if (!key) return null;
-  try {
-    // Daily: "2025-11-20" -> "Nov 20, 2025"
-    if (frequency === "daily") {
-      return dayjs(key).format('MMM D, YYYY');
-    }
-
-    // Weekly: "2025-W47" -> "Nov 17 - Nov 23, 2025"
-    if (frequency === "weekly") {
-      const [year, weekPart] = key.split('-W');
-      const weekNum = parseInt(weekPart);
-      // Using dayjs to find the start of that specific week number
-      const startOfWeek = dayjs().year(year).isoWeek(weekNum).startOf('isoWeek');
-      const endOfWeek = startOfWeek.endOf('isoWeek');
-      return `${startOfWeek.format('MMM D')} - ${endOfWeek.format('MMM D, YYYY')}`;
-    }
-
-    // Monthly: "2025-11" -> "November 2025"
-    if (frequency === "monthly") {
-      return dayjs(key).format('MMMM YYYY');
-    }
-
-    return key;
-  } catch (e) {
+  if (frequency === 'weekly') {
+    const [year, week] = key.split('-W').map(Number);
+    const januaryFirst = DateTime.utc(year, 1, 1);
+    const start = januaryFirst.minus({ days: januaryFirst.weekday % 7 }).plus({ weeks: week - 1 });
+    if (start.isValid) return `${start.toFormat('MMM d')} - ${start.plus({ days: 6 }).toFormat('MMM d, yyyy')}`;
     return key;
   }
+  const date = DateTime.fromISO(key, { zone: 'UTC' });
+  return date.isValid ? date.toFormat(frequency === 'monthly' ? 'MMMM yyyy' : 'MMM d, yyyy') : key;
 }
-/**
- * Generates data for the previous calendar month based on periodKey
- */
+
 async function generateAuditIssueReport() {
-  // 1. Calculate the previous month's string identifier (e.g., "2026-01")
-  const startOfPrevMonth = dayjs().subtract(1, 'month').startOf('month');
-  const endOfPrevMonth = dayjs().subtract(1, 'month').endOf('month');
-  const monthLabel = startOfPrevMonth.format('MMMM YYYY');
-
-  const items = await AuditItem.find({ issueRaised: true })
-    .populate({
-      path: 'instance',
-      match: {
-        type: { $ne: 'visitor' },
-        // Filter by the date the audit was actually finished
-        completedAt: {
-          $gte: startOfPrevMonth.toDate(),
-          $lte: endOfPrevMonth.toDate()
-        }
-      },
-      populate: { path: 'template', select: 'name' }
-    })
+  const currentMonth = DateTime.now().setZone('America/Toronto').startOf('month');
+  const previousMonth = currentMonth.minus({ months: 1 });
+  const monthLabel = previousMonth.toFormat('MMMM yyyy');
+  const issues = await StationAuditIssue.find({
+    raisedAt: { $gte: previousMonth.toJSDate(), $lt: currentMonth.toJSDate() },
+  })
+    .populate({ path: 'run', select: 'periodKey frequency', match: { type: 'store' } })
+    .populate('site', 'site stationName')
+    .populate('currentDepartment', 'name')
     .lean();
-  // 3. Filter out items that didn't match the instance criteria (visitor or wrong month)
-  const filteredItems = items.filter(item => item && item.instance);
+  const storeIssues = issues.filter((issue) => issue.run);
+  if (!storeIssues.length) return { data: [], monthLabel };
+  const firstProgress = await StationAuditIssueActivity.aggregate([
+    { $match: {
+      issue: { $in: storeIssues.map((issue) => issue._id) },
+      eventType: 'status_changed',
+      changes: { $elemMatch: { field: 'status', 'to.value': 'in_progress' } },
+    } },
+    { $group: { _id: '$issue', firstAt: { $min: '$createdAt' } } },
+  ]);
+  const progressByIssue = new Map(firstProgress.map((entry) => [String(entry._id), entry.firstAt]));
+  const statusLabels = { created: 'Created', in_progress: 'In Progress', on_hold: 'On Hold', resolved: 'Resolved' };
+  const data = storeIssues.map((issue) => ({
+    site: issue.site?.site || issue.site?.stationName || 'Unknown',
+    periodKey: issue.run.periodKey,
+    displayPeriod: normalizePeriod(issue.run.periodKey, issue.run.frequency),
+    frequency: issue.run.frequency,
+    itemName: issue.snapshot.checklistItem,
+    category: issue.snapshot.category,
+    assignedTo: issue.currentDepartment?.name || issue.snapshot.departmentName,
+    currentStatus: statusLabels[issue.status] || issue.status,
+    originalComment: issue.snapshot.originalComment,
+    raisedAt: issue.raisedAt,
+    inProgressAt: progressByIssue.get(String(issue._id)) || null,
+    resolvedAt: issue.resolvedAt || null,
+  }));
 
-  let reportData = filteredItems.map(item => {
-    const statusArray = item.issueStatus || [];
-
-    const getStatusTime = (name) => {
-      const entry = statusArray.find(s => s.status === name);
-      return entry ? entry.timestamp : null;
-    };
-
-    return {
-      site: item.instance.site || null,
-      template: item.instance.template?.name || 'N/A',
-      periodKey: item.instance.periodKey,
-      displayPeriod: normalizePeriod(item.instance.periodKey, item.instance.frequency),
-      frequency: item.instance.frequency || null,
-      itemName: item.item || null,
-      category: item.category || null,
-      assignedTo: item.assignedTo || null,
-      currentStatus: item.currentIssueStatus || 'Unknown',
-      originalComment: item.comment || null,
-      raisedAt: getStatusTime('Created') || item.checkedAt,
-      inProgressAt: getStatusTime('In Progress') || null,
-      resolvedAt: getStatusTime('Resolved') || null,
-    };
-  });
-
-  // Custom Sort Logic: Site -> Frequency -> PeriodKey
-  const freqOrder = { daily: 1, weekly: 2, monthly: 3 };
-  reportData.sort((a, b) => {
-    if (a.site !== b.site) return a.site.localeCompare(b.site);
-    if (freqOrder[a.frequency] !== freqOrder[b.frequency]) {
-      return freqOrder[a.frequency] - freqOrder[b.frequency];
-    }
-    return a.periodKey.localeCompare(b.periodKey);
-  });
-
-  return {
-    data: reportData,
-    monthLabel: monthLabel
-  };
+  const frequencyOrder = { daily: 1, weekly: 2, monthly: 3 };
+  data.sort((left, right) =>
+    left.site.localeCompare(right.site) ||
+    frequencyOrder[left.frequency] - frequencyOrder[right.frequency] ||
+    left.periodKey.localeCompare(right.periodKey, undefined, { numeric: true })
+  );
+  return { data, monthLabel };
 }
 
 async function processAndSendReport() {
@@ -174,15 +129,6 @@ async function processAndSendReport() {
   return true;
 }
 
-// --- CRON SCHEDULE ---
-// Runs at 10:00 UTC (6 AM ET) on the 1st day of every month
-// cron.schedule("0 10 1 * *", () => {
-//   console.log("Triggering Monthly Audit Issue Report...");
-//   processAndSendReport();
-// });
-
-
-// --- UPDATED CRON SCHEDULE ---
 // Runs at 06:00 AM America/Toronto time on the 1st day of every month
 cron.schedule("0 6 1 * *", () => {
   console.log("Triggering Monthly Audit Issue Report...");
