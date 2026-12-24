@@ -1,4 +1,24 @@
 x-cdn-origin: &cdn-origin ${HUB_CDN_UPSTREAM:-https://gen7erp-cdn-prod-29b24248.azurewebsites.net}
+x-vm-upstreams: &vm-upstreams
+  CDN_SERVICE_URL: *cdn-origin
+  UPLOAD_SERVICE_URL: *cdn-origin
+  EMAIL_SERVICE_URL: http://email-service:2525
+
+x-shift-sftp-env: &shift-sftp-env
+  SHIFT_SFTP_MODE: ${SHIFT_SFTP_MODE:-bridge}
+  SFTP_HOST: ${SFTP_HOST:-}
+  SFTP_PORT: ${SFTP_PORT:-24}
+  SFTP_USERNAME: ${SFTP_USERNAME:-}
+  SFTP_HOST_KEY_SHA256: ${SFTP_HOST_KEY_SHA256:-}
+  SFTP_PRIVATE_KEY_FILE: /run/secrets/shift_sftp_key
+
+x-shift-sftp-key: &shift-sftp-key
+  type: bind
+  source: ${SHIFT_SFTP_KEY_SOURCE:-/dev/null}
+  target: /run/secrets/shift_sftp_key
+  read_only: true
+  bind:
+    create_host_path: false
 
 services:
   mongo:
@@ -58,10 +78,10 @@ services:
       service: backend
     container_name: !reset null
     restart: unless-stopped
-    environment: &vm-upstreams
-      CDN_SERVICE_URL: *cdn-origin
-      UPLOAD_SERVICE_URL: *cdn-origin
-      EMAIL_SERVICE_URL: http://email-service:2525
+    environment:
+      <<: [*vm-upstreams, *shift-sftp-env]
+    volumes:
+      - *shift-sftp-key
     depends_on: &data-ready
       mongo:
         condition: service_healthy
@@ -101,7 +121,10 @@ services:
       service: worker
     container_name: !reset null
     restart: unless-stopped
-    environment: *vm-upstreams
+    environment:
+      <<: [*vm-upstreams, *shift-sftp-env]
+    volumes:
+      - *shift-sftp-key
     depends_on:
       <<: *data-ready
       email-service:
@@ -113,7 +136,10 @@ services:
       service: scheduler
     container_name: !reset null
     restart: unless-stopped
-    environment: *vm-upstreams
+    environment:
+      <<: [*vm-upstreams, *shift-sftp-env]
+    volumes:
+      - *shift-sftp-key
     depends_on: *data-ready
 
   auth-backend:

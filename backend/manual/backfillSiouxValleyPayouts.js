@@ -5,6 +5,7 @@ const { DateTime } = require('luxon')
 const { CashSummary } = require('../models/CashSummaryNew')
 const Location = require('../models/Location')
 const { parseSftReport } = require('../utils/parseSftReport')
+const { readShiftFile } = require('../services/shiftSftp')
 
 const SITE = 'Sioux Valley'
 const FIELDS = ['payouts', 'parsedPayouts', 'lottoPayout']
@@ -54,12 +55,7 @@ async function main() {
     // Fetch every source before applying changes; a missing report stops writes.
     for (const shift of selected) {
       try {
-        const url = new URL(`/api/sftp/receive/${encodeURIComponent(shift.shift_number)}`, 'http://24.50.55.130:5000')
-        url.searchParams.set('site', SITE)
-        url.searchParams.set('type', 'sft')
-        const response = await fetch(url, { signal: AbortSignal.timeout(20000) })
-        if (!response.ok) throw new Error(`SFT HTTP ${response.status}`)
-        const source = await response.json()
+        const source = await readShiftFile(SITE, String(shift.shift_number))
         const parsed = correction(String(source.content || '').replace(/^\uFEFF/, ''))
         if (shift.stationEnd && shift.stationEnd !== parsed.stationEnd) throw new Error('Source stationEnd differs from saved shift')
         const before = Object.fromEntries(FIELDS.map(field => [field, shift[field] ?? null]))

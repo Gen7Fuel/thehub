@@ -4,29 +4,10 @@ const moment = require("moment-timezone");
 const Location = require("../models/Location");
 const { CashSummary } = require("../models/CashSummaryNew");
 const { getSftFileIdentity, parseBullochShift, importBullochShift } = require("../services/bullochShiftImport");
-
-// Adjust this to your central Office SFTP Sync API server base URL
-const OFFICE_SFTP_API_BASE = "http://24.50.55.130:5000";
+const { listShiftFiles, readShiftFile } = require("../services/shiftSftp");
 
 // Re-entrancy guard
 let isCronRunning = false;
-
-/**
- * Helper to do fetch with an AbortSignal timeout so network hangs don't stall the cron forever.
- */
-async function fetchWithTimeout(url, opts = {}, ms = 15000) {
-  const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), ms);
-  try {
-    const _fetch =
-      typeof fetch !== "undefined"
-        ? fetch
-        : (await import("node-fetch")).default;
-    return await _fetch(url, { ...opts, signal: controller.signal });
-  } finally {
-    clearTimeout(t);
-  }
-}
 
 /**
  * Syncs SFT shifts for a single site/station.
@@ -37,22 +18,7 @@ async function syncSftShiftsForSite(site, timezone = "America/Toronto") {
     `[SFT Sync] Starting sync for site: "${site}" (TZ: ${timezone})...`
   );
   try {
-    // 1. Fetch file list for this site from Central SFTP API
-    const listUrl = new URL("/api/sftp/receive", OFFICE_SFTP_API_BASE);
-    listUrl.searchParams.set("site", site);
-    listUrl.searchParams.set("type", "sft");
-
-    const listResp = await fetchWithTimeout(listUrl.toString());
-    if (!listResp.ok) {
-      console.warn(
-        `[SFT Sync] Failed to fetch file list for site "${site}". Status: ${listResp.status}`
-      );
-      summary.failed++;
-      cronLog.error('Could not list Bulloch shift files', { site, httpStatus: listResp.status });
-      return summary;
-    }
-
-    const { files } = await listResp.json();
+    const { files } = await listShiftFiles(site);
     if (!Array.isArray(files) || files.length === 0) {
       console.log(`[SFT Sync] No SFT files found for site "${site}".`);
       if (!Array.isArray(files)) {
@@ -103,25 +69,7 @@ async function syncSftShiftsForSite(site, timezone = "America/Toronto") {
           continue;
         }
 
-        // Fetch raw file content via central endpoint
-        const detailUrl = new URL(
-          `/api/sftp/receive/${encodeURIComponent(shiftNumStr)}`,
-          OFFICE_SFTP_API_BASE
-        );
-        detailUrl.searchParams.set("site", site);
-        detailUrl.searchParams.set("type", "sft");
-
-        const detailResp = await fetchWithTimeout(detailUrl.toString());
-        if (!detailResp.ok) {
-          summary.failed++;
-          cronLog.error('Could not fetch Bulloch shift file', { site, httpStatus: detailResp.status });
-          console.warn(
-            `[SFT Sync] Failed to fetch detail for Site: "${site}", Shift #${shiftNumStr}. Status: ${detailResp.status}`
-          );
-          continue;
-        }
-
-        const data = await detailResp.json();
+        const data = await readShiftFile(site, shiftNumStr);
         const content = String(data?.content || "").replace(/^\uFEFF/, ""); // Strip BOM if present
         if (!content) {
           summary.failed++;
@@ -149,7 +97,7 @@ async function syncSftShiftsForSite(site, timezone = "America/Toronto") {
         );
       } catch (shiftErr) {
         summary.failed++;
-        cronLog.error('Could not import Bulloch shift', { site });
+        cronLog.error('Could not import Bulloch shift', { site, httpStatus: shiftErr?.status });
         console.error(
           `[SFT Sync Error] Failed processing Shift #${shiftNumStr} for Site "${site}":`,
           shiftErr
@@ -158,7 +106,7 @@ async function syncSftShiftsForSite(site, timezone = "America/Toronto") {
     }
   } catch (err) {
     summary.failed++;
-    cronLog.error('Bulloch shift scan did not complete for site', { site });
+    cronLog.error('Bulloch shift scan did not complete for site', { site, httpStatus: err?.status });
     console.error(`[SFT Sync Error] Failed for site "${site}":`, err);
   }
   return summary;
