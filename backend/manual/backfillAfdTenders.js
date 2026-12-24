@@ -11,28 +11,13 @@ const mongoose = require("mongoose");
 const connectDB = require("../config/db");
 const CashSummary = require("../models/CashSummaryNew");
 const { parseSftReport } = require("../utils/parseSftReport");
-
-const OFFICE_SFTP_API_BASE = "http://24.50.55.130:5000";
+const { readShiftFile } = require("../services/shiftSftp");
 const START_DATE = moment.tz("2026-09-01", "YYYY-MM-DD", "America/Toronto").toDate();
 
 function norm(value) {
   if (value === "" || value == null) return 0;
   const number = Number(value);
   return Number.isNaN(number) ? 0 : number;
-}
-
-async function fetchWithTimeout(url, ms = 15000) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), ms);
-  try {
-    const request =
-      typeof fetch !== "undefined"
-        ? fetch
-        : (await import("node-fetch")).default;
-    return await request(url, { signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
 }
 
 function getExistingTenderValue(tenders, key) {
@@ -53,19 +38,7 @@ function setTenderValue(tenders, key, value) {
 }
 
 async function fetchAndParseShift(site, shiftNumber) {
-  const detailUrl = new URL(
-    `/api/sftp/receive/${encodeURIComponent(String(shiftNumber))}`,
-    OFFICE_SFTP_API_BASE,
-  );
-  detailUrl.searchParams.set("site", site);
-  detailUrl.searchParams.set("type", "sft");
-
-  const response = await fetchWithTimeout(detailUrl.toString());
-  if (!response.ok) {
-    throw new Error(`SFTP returned HTTP ${response.status}`);
-  }
-
-  const data = await response.json();
+  const data = await readShiftFile(site, String(shiftNumber));
   const content = String(data?.content || "").replace(/^\uFEFF/, "");
   if (!content) throw new Error("SFT file content was empty");
   return parseSftReport(content, site);
