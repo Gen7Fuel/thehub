@@ -17,8 +17,8 @@
 require("dotenv").config();
 const mongoose = require("mongoose");
 
-const AuditInstance = require("../models/audit/auditInstance");
-const AuditItem = require("../models/audit/auditItem");
+const AuditInstance = require("./legacy-audit-models/auditInstance");
+const AuditItem = require("./legacy-audit-models/auditItem");
 const Location = require("../models/Location");
 const User = require("../models/User");
 const {

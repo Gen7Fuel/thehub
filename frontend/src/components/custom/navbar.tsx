@@ -130,7 +130,6 @@ export default function Navbar() {
   const isOrderRec = matchRoute({ to: '/order-rec', fuzzy: true })
   const isCycleCount = matchRoute({ to: '/cycle-count', fuzzy: true })
   const isVendor = matchRoute({ to: '/vendor', fuzzy: true })
-  const isAudit = matchRoute({ to: '/audit', fuzzy: true })
   const isStationAudits = matchRoute({ to: '/station-audits', fuzzy: true })
   const isAuditTracker = matchRoute({ to: '/audit-tracker', fuzzy: true })
   const isDashboard = matchRoute({ to: '/dashboard', fuzzy: true })
@@ -154,9 +153,8 @@ export default function Navbar() {
     if (isOrderRec) return 'Order Rec'
     if (isCycleCount) return 'Cycle Count'
     if (isVendor) return 'Vendor Management'
-    if (isStationAudits) return 'Station Audits New'
+    if (isStationAudits) return 'Station Audits'
     if (isAuditTracker) return 'Audits Tracker'
-    if (isAudit) return 'Station Audits'
     if (isDashboard) return 'Dashboard'
     if (isSupport) return 'Support'
     if (isSafesheetOld) return 'Safesheet Old'
@@ -428,10 +426,8 @@ export default function Navbar() {
 
   const getDocContent = (slug: string) => {
     switch (slug) {
-      case 'audit':
-        return { title: 'Station Audits', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/station-audits-22uoVYgRfG` };
       case 'station-audits':
-        return { title: 'Station Audits New', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/station-audits-22uoVYgRfG` };
+        return { title: 'Station Audits', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/station-audits-22uoVYgRfG` };
       case 'po':
         return { title: 'Purchase Orders', url: `${DOCS_BASE_URL}/9b0j5ary4m/p/purchase-order-Jjf8hbmjcT` };
       case 'payables':

@@ -23,7 +23,7 @@ const getUrgencyColor = (freq: string, percent: number, timezone: string) => {
   return "#3b82f6"; // Default Blue
 };
 
-const getReadablePeriod = (freq: string, periodKey: string, stationWeek: boolean) => {
+const getReadablePeriod = (freq: string, periodKey: string) => {
   if (!periodKey) return "";
 
   if (freq === "daily") {
@@ -42,7 +42,7 @@ const getReadablePeriod = (freq: string, periodKey: string, stationWeek: boolean
     const weekNum = parseInt(weekStr);
 
     const januaryFirst = new Date(yearNum, 0, 1);
-    const weekOffset = stationWeek ? januaryFirst.getDay() : (januaryFirst.getDay() + 6) % 7;
+    const weekOffset = januaryFirst.getDay();
     const startOfWeek = new Date(yearNum, 0, 1 - weekOffset + (weekNum - 1) * 7);
     const endOfWeek = new Date(startOfWeek);
     endOfWeek.setDate(startOfWeek.getDate() + 6);
@@ -63,26 +63,13 @@ const getReadablePeriod = (freq: string, periodKey: string, stationWeek: boolean
 const frequencies = ["daily", "weekly", "monthly"] as const;
 type Frequency = typeof frequencies[number];
 
-type Progress = { total: number; completed: number; issues: number };
-type LegacyChartProps = {
-  auditStats: {
-    summary: Record<Frequency, Progress>;
-    checklists: Array<{ templateName: string; stats: Record<Frequency, Progress> }>;
-  };
-  periodKeys: Record<Frequency, string>;
-  timezone: string;
-};
-
-export function AuditSummaryChart(props: { auditStats: StationAuditSectionListReadModel } | LegacyChartProps) {
-  const legacy = "periodKeys" in props ? props : null;
-  const stationAudits = "sections" in props.auditStats ? props.auditStats : null;
-  const periodKeys = legacy?.periodKeys ?? stationAudits?.periodKeys;
-  const timezone = legacy?.timezone || stationAudits?.location.timezone || "America/Toronto";
-  const sections = stationAudits?.sections ?? [];
+export function AuditSummaryChart({ auditStats }: { auditStats: StationAuditSectionListReadModel }) {
+  const { periodKeys, sections, location } = auditStats;
+  const timezone = location.timezone || "America/Toronto";
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedFreq, setSelectedFreq] = useState<Frequency | null>(null);
 
-  const summary = legacy?.auditStats.summary ?? Object.fromEntries(frequencies.map((freq) => [
+  const summary = Object.fromEntries(frequencies.map((freq) => [
     freq,
     sections.reduce((totals, section) => {
       const stats = section.frequencies[freq];
@@ -116,15 +103,11 @@ export function AuditSummaryChart(props: { auditStats: StationAuditSectionListRe
   });
 
   const modalRows = selectedFreq
-    ? (legacy ? legacy.auditStats.checklists.map((checklist) => ({
-        id: checklist.templateName,
-        name: checklist.templateName,
-        stats: checklist.stats[selectedFreq],
-      })) : sections.map((section) => ({
+    ? sections.map((section) => ({
         id: section._id,
         name: section.name,
         stats: section.frequencies[selectedFreq],
-      }))).filter((section) => section.stats.total > 0)
+      })).filter((section) => section.stats.total > 0)
     : [];
 
   const openBreakdown = ({ freq }: { freq: Frequency }) => {
@@ -218,7 +201,7 @@ export function AuditSummaryChart(props: { auditStats: StationAuditSectionListRe
             <DialogDescription className="text-md flex flex-col gap-1">
               <span className="text-slate-700">
                 <strong>Period: </strong>
-                {selectedFreq && periodKeys && getReadablePeriod(selectedFreq, periodKeys[selectedFreq], !legacy)}
+                {selectedFreq && getReadablePeriod(selectedFreq, periodKeys[selectedFreq])}
               </span>
               <span>
                 <strong>Summary: </strong>
@@ -239,7 +222,7 @@ export function AuditSummaryChart(props: { auditStats: StationAuditSectionListRe
             <table className="w-full text-sm">
               <thead className="bg-slate-100 border-b">
                 <tr>
-                  <th className="px-4 py-3 text-left font-bold text-slate-700">{legacy ? "Checklist Name" : "Section"}</th>
+                  <th className="px-4 py-3 text-left font-bold text-slate-700">Section</th>
                   <th className="px-4 py-3 text-center font-bold text-slate-700">Progress</th>
                   <th className="px-4 py-3 text-right font-bold text-slate-700">Issues Raised</th>
                 </tr>

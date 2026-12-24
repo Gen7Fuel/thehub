@@ -2,9 +2,9 @@ const connectDB = require('../config/db');
 const mongoose = require('mongoose');
 const { runMongoCsvExport } = require('../cron_jobs/mongoCsvExportCron');
 // // Import your Mongoose models here
-// const AuditTemplate = require("../models/audit/auditTemplate");
-// const AuditInstance = require("../models/audit/auditInstance");
-// const AuditItem = require("../models/audit/auditItem");
+// const AuditTemplate = require("./legacy-audit-models/auditTemplate");
+// const AuditInstance = require("./legacy-audit-models/auditInstance");
+// const AuditItem = require("./legacy-audit-models/auditItem");
 // const { CashSummary, CashSummaryReport } = require('../models/CashSummaryNew')
 // const Safesheet = require('../models/Safesheet')
 // const Lottery = require('../models/Lottery')
@@ -14,7 +14,7 @@ const { runMongoCsvExport } = require('../cron_jobs/mongoCsvExportCron');
 // const OrderRec = require('../models/OrderRec');
 // const Vendor = require('../models/Vendor');
 // const Transaction = require("../models/Transactions");
-// const SelectTemplate = require("../models/audit/selectTemplate");
+// const SelectTemplate = require("./legacy-audit-models/selectTemplate");
 // const WriteOff = require("../models/writeOff");
 
 // // 1. Define exactly which collections to export

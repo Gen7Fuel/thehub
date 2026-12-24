@@ -31,7 +31,6 @@ const statusSalesRoutes = require("./routes/statusSalesRoutes");
 const emailRoutes = require("./routes/emailRoutes");
 const orderRecRoutes = require("./routes/orderRecRoutes");
 const vendorRoutes = require("./routes/vendorRoutes");
-const auditRoutes = require("./routes/audit/auditTemplateRoutes");
 const stationAuditRoutes = require("./routes/station-audits");
 const safesheetPostgresRoutes = require("./routes/safesheetPostgresRoutes");
 const cashAccountRoutes = require("./routes/cashAccountRoutes");
@@ -68,7 +67,6 @@ const { auth } = require("./middleware/authMiddleware");
 const cycleCountRoutes = require('./routes/cycleCountRoutes');
 const planogramRoutes = require('./routes/planogramRoutes');
 const permissionRoutes = require("./routes/permissionRoutes");
-const selectTemplateRoutes = require("./routes/audit/selectTemplateRoutes");
 const writeOffRoutes = require("./routes/writeOffRoutes");
 const supportRoutes = require('./routes/supportRoutes');
 const maintenanceRoutes = require('./routes/maintenanceRoutes');
@@ -144,16 +142,6 @@ app.use("/api/order-rec", orderRecRoutes);
 app.use("/api/vendors", vendorRoutes);
 app.use("/api/cycle-count", cycleCountRoutes);
 app.use("/api/planogram", planogramRoutes);
-app.use("/api/audit", (req, res, next) => {
-  if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
-  return res.status(409).json({
-    code: "LEGACY_AUDIT_RETIRED",
-    message: "Station Audits has moved. Open the new Station Audits module to continue.",
-    redirectTo: "/station-audits",
-  });
-});
-app.use("/api/audit/select-templates", selectTemplateRoutes);
-app.use("/api/audit", auditRoutes);
 app.use("/api/station-audits", stationAuditRoutes);
 app.use("/api/permissions", permissionRoutes);
 app.use("/api/roles", roleRoutes);

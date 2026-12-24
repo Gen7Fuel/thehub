@@ -5,9 +5,9 @@ const { pipeline } = require('node:stream/promises');
 const cron = require('../runtime/scheduler').forModule('mongoCsvExportCron');
 const { cronLog } = require('../runtime/cronRunContext');
 const mongoose = require('mongoose');
-const AuditTemplate = require("../models/audit/auditTemplate");
-const AuditInstance = require("../models/audit/auditInstance");
-const AuditItem = require("../models/audit/auditItem");
+const AuditTemplate = require("../manual/legacy-audit-models/auditTemplate");
+const AuditInstance = require("../manual/legacy-audit-models/auditInstance");
+const AuditItem = require("../manual/legacy-audit-models/auditItem");
 const { CashSummary, CashSummaryReport } = require('../models/CashSummaryNew')
 const Safesheet = require('../models/Safesheet')
 const Lottery = require('../models/Lottery')
@@ -17,7 +17,7 @@ const CycleCount = require('../models/CycleCount');
 const OrderRec = require('../models/OrderRec');
 const Vendor = require('../models/Vendor');
 const Transaction = require("../models/Transactions");
-const SelectTemplate = require("../models/audit/selectTemplate");
+const SelectTemplate = require("../manual/legacy-audit-models/selectTemplate");
 // const WriteOff = require("../models/writeOff");
 
 

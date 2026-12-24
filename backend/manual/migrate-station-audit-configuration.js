@@ -23,8 +23,8 @@ const mongoose = require("mongoose");
 const HO_ADMIN_NAME = "HO Admin";
 const HO_ADMIN_HEAD_ID = new mongoose.Types.ObjectId("68bf1b4aa1f5bc66c9dd8b72");
 
-const AuditTemplate = require("../models/audit/auditTemplate");
-const SelectTemplate = require("../models/audit/selectTemplate");
+const AuditTemplate = require("./legacy-audit-models/auditTemplate");
+const SelectTemplate = require("./legacy-audit-models/selectTemplate");
 const Location = require("../models/Location");
 const User = require("../models/User");
 const {
