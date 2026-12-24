@@ -840,7 +840,7 @@ router.get("/:sectionId", async (req, res) => {
         active: true,
       })
         .select(
-          "section item description sortOrder category frequency auditTypes department statusOptionSet followUp commentRequired requestOrderEnabled suppliesVendor"
+          "section item description sortOrder category frequency auditTypes department statusOptionSet followUp commentRequired requestOrderEnabled suppliesVendor referenceImages"
         )
         .populate("department", "name departmentHead")
         .populate("statusOptionSet", "name active options")

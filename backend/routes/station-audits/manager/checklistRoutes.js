@@ -25,6 +25,7 @@ const EDITABLE_FIELDS = new Set([
   "followUp",
   "commentRequired",
   "assignedSites",
+  "referenceImages",
   "orderConfiguration",
   "active",
 ]);
@@ -80,6 +81,14 @@ function normalizeChecklistUpdate(body = {}) {
   if (field === "assignedSites") {
     const normalized = normalizeIdArray(rawValue, "Assigned sites");
     return normalized.error ? normalized : { field, value: normalized.value };
+  }
+  if (field === "referenceImages") {
+    if (!Array.isArray(rawValue) || rawValue.some((name) =>
+      typeof name !== "string" || !name.trim() || name === "." || name === ".." || /[/\\\u0000-\u001f]/.test(name)
+    )) {
+      return { error: "Reference images must be valid CDN filenames" };
+    }
+    return { field, value: rawValue };
   }
   if (field === "followUp" || field === "commentRequired" || field === "active")
     return typeof rawValue === "boolean"

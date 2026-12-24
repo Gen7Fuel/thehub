@@ -7,6 +7,7 @@ export interface StationAuditStatusOption {
 }
 
 export interface StationAuditChecklistItem {
+  referenceImages?: string[]
   _id: string
   item: string
   description: string
