@@ -3,6 +3,7 @@ const moment = require('moment-timezone')
 const Location = require('../models/Location')
 const { requirePermission } = require('../utils/requirePermission')
 const { getSftFileIdentity, parseBullochShift, importBullochShift } = require('../services/bullochShiftImport')
+const { listShiftFiles, readShiftFile, checkShiftFile } = require('../services/shiftSftp')
 
 const router = express.Router()
 
@@ -59,21 +60,6 @@ router.post('/manual-shift', requirePermission('accounting.sftp.addManual'), asy
   }
 })
 
-// Office API base (server-to-server HTTP)
-// const OFFICE_SFTP_API_BASE = 'http://24.141.32.206:5002'
-const OFFICE_SFTP_API_BASE = 'http://24.50.55.130:5000'
-
-async function fetchWithTimeout(url, opts = {}, ms = 15000) {
-  const controller = new AbortController()
-  const t = setTimeout(() => controller.abort(), ms)
-  try {
-    const _fetch = typeof fetch !== 'undefined' ? fetch : (await import('node-fetch')).default
-    return await _fetch(url, { ...opts, signal: controller.signal })
-  } finally {
-    clearTimeout(t)
-  }
-}
-
 /**
  * Extract the shift date and number from an SFT filename.
  * Example: SFT 202602181530 00000000000 0000021678.sft
@@ -110,16 +96,7 @@ router.get('/shift-summary', async (_req, res) => {
       if (!location.stationName) continue
 
       try {
-        const listUrl = new URL('/api/sftp/receive', OFFICE_SFTP_API_BASE)
-        listUrl.searchParams.set('site', location.stationName)
-        listUrl.searchParams.set('type', 'sft')
-
-        const listResp = await fetchWithTimeout(listUrl.toString())
-        if (!listResp.ok) {
-          throw new Error(`SFTP list returned HTTP ${listResp.status}`)
-        }
-
-        const payload = await listResp.json()
+        const payload = await listShiftFiles(location.stationName)
         const files = Array.isArray(payload?.files) ? payload.files : []
 
         for (const file of files) {
@@ -161,50 +138,33 @@ router.get('/shift-summary', async (_req, res) => {
   }
 })
 
-// Proxy: GET /api/sftp/receive?site=...&type=sft|br
+function sendSftpError(res, err, details = {}) {
+  const status = err?.status
+  if (Number.isInteger(status) && status >= 400 && status < 600) {
+    return res.status(status).json({ ...details, error: err.message })
+  }
+  console.error('SFTP request failed:', err?.message || err)
+  return res.status(502).json({ ...details, error: 'Failed to fetch shift data' })
+}
+
 router.get('/receive', async (req, res) => {
   try {
-    const url = new URL('/api/sftp/receive', OFFICE_SFTP_API_BASE)
-    for (const [k, v] of Object.entries(req.query || {})) {
-      if (v != null) url.searchParams.set(k, String(v))
-    }
-
-    const resp = await fetchWithTimeout(url.toString())
-    const text = await resp.text()
-    res.status(resp.status).type(resp.headers.get('content-type') || 'application/json')
-    try {
-      res.send(JSON.parse(text))
-    } catch {
-      res.send(text)
-    }
+    const { site, type } = req.query
+    return res.json(await listShiftFiles(site, type))
   } catch (err) {
-    console.error('SFTP proxy list error:', err?.message || err)
-    res.status(502).json({ error: 'Failed to reach office SFTP API' })
+    return sendSftpError(res, err)
   }
 })
 
-// Proxy: GET /api/sftp/receive/:shift?site=...&type=sft|br
 router.get('/receive/:shift', async (req, res) => {
   const { shift } = req.params
   if (!/^\d+$/.test(shift)) return res.status(400).json({ error: 'Invalid shift' })
 
   try {
-    const url = new URL(`/api/sftp/receive/${encodeURIComponent(shift)}`, OFFICE_SFTP_API_BASE)
-    for (const [k, v] of Object.entries(req.query || {})) {
-      if (v != null) url.searchParams.set(k, String(v))
-    }
-
-    const resp = await fetchWithTimeout(url.toString())
-    const text = await resp.text()
-    res.status(resp.status).type(resp.headers.get('content-type') || 'application/json')
-    try {
-      res.send(JSON.parse(text))
-    } catch {
-      res.send(text)
-    }
+    const { site, type } = req.query
+    return res.json(await readShiftFile(site, shift, type))
   } catch (err) {
-    console.error('SFTP proxy read error:', err?.message || err)
-    res.status(502).json({ error: 'Failed to reach office SFTP API' })
+    return sendSftpError(res, err)
   }
 })
 
@@ -213,22 +173,9 @@ router.get('/check/:shift', async (req, res) => {
   if (!/^\d+$/.test(shift)) return res.status(400).json({ valid: false, error: 'Invalid shift' })
 
   try {
-    const url = new URL(`/api/sftp/check/${encodeURIComponent(shift)}`, OFFICE_SFTP_API_BASE)
-    for (const [k, v] of Object.entries(req.query || {})) {
-      if (v != null && v !== '') url.searchParams.set(k, String(v))
-    }
-
-    const resp = await fetchWithTimeout(url.toString())
-    const text = await resp.text()
-    res.status(resp.status).type(resp.headers.get('content-type') || 'application/json')
-    try {
-      return res.send(JSON.parse(text))
-    } catch {
-      return res.send(text)
-    }
+    return res.json(await checkShiftFile(req.query.site, shift))
   } catch (err) {
-    console.error('SFTP proxy check error:', err?.message || err)
-    res.status(502).json({ valid: false, error: 'Failed to reach office SFTP API' })
+    return sendSftpError(res, err, { valid: false })
   }
 })
 

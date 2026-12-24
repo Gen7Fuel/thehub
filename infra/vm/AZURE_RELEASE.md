@@ -47,6 +47,56 @@ maintenance window. Drain the `emailQueue` first, then reconcile any job that wa
 in flight before replaying it, because a send that the SMTP server accepted but that
 was not acknowledged is delivered again on a repeat request.
 
+## Direct shift SFTP on the Canadian Hub VM
+
+Ask Sentex to register the VM's dedicated SSH **public key** on the read-only
+report account, allow the VM's static outbound IP on TCP 24, and supply the SFTP
+server's SHA-256 SSH host-key fingerprint through an authenticated channel.
+Keep the private key on the VM. Give root sole access to the key and its
+directory. The Hub backend, scheduler and worker receive the key as a read-only
+file. The worker uses it when an operator runs a shift import or Cash Summary job.
+
+Provision the private key at `/etc/gen7-deploy/hub/secrets/shift_sftp_key`
+(root-owned, mode `0600`) and set these values in the root-only
+`/etc/gen7-deploy/hub/runtime.env`. Use the existing bridge's `SFTP_HOST`
+value and the account confirmed by Sentex. `PORT=5000` is the office
+bridge's HTTP listener and has no role in the direct connection.
+
+```dotenv
+SHIFT_SFTP_MODE=bridge
+SFTP_HOST=<Sentex SFTP host>
+SFTP_PORT=24
+SFTP_USERNAME=<report account name>
+SFTP_HOST_KEY_SHA256=SHA256:<Sentex server host-key fingerprint>
+SHIFT_SFTP_KEY_SOURCE=/etc/gen7-deploy/hub/secrets/shift_sftp_key
+```
+
+Stage the reviewed VM Compose files and deploy the SFTP-capable image with
+`SHIFT_SFTP_MODE=bridge` first. Identify the running backend, scheduler and worker
+containers in the `gen7-hub` Compose project. Substitute those IDs below and
+pick an existing site and numbered SFT report.
+
+```sh
+docker exec "<backend container>" node manual/checkShiftSftp.js "<site>" "<shift>"
+docker exec -e SHIFT_SFTP_MODE=direct "<backend container>" node manual/checkShiftSftp.js "<site>" "<shift>"
+docker exec -e SHIFT_SFTP_MODE=direct "<scheduler container>" node manual/checkShiftSftp.js "<site>" "<shift>"
+docker exec -e SHIFT_SFTP_MODE=direct "<worker container>" node manual/checkShiftSftp.js "<site>" "<shift>"
+```
+
+These probes list, check and read the report and print only the byte count and
+SHA-256 digest. Require matching results across the checks. In the
+approved cutover window, set `SHIFT_SFTP_MODE=direct` and recreate the backend,
+scheduler and worker with the approved image digests and Compose configuration.
+Follow the queue drain and scheduler handover procedure used for a Hub backend
+release.
+Check the SFTP report view and the next normal Bulloch import and Cash Summary
+PDF job. Keep the bridge service available during the rollback window.
+
+To roll back SFTP transport, set `SHIFT_SFTP_MODE=bridge` and recreate those
+three services again. A direct connection error stays visible as an error until
+the operator changes the mode. The standard VPS Compose file continues to use
+the bridge for failback.
+
 ## Enable automatic deployment after writer handover
 
 Create `hub-azure-production` and `desk-azure-production` GitHub environments

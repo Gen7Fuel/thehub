@@ -1,19 +1,7 @@
 const React = require('react')
 const { pdf, Document, Page, Text, StyleSheet } = require('@react-pdf/renderer')
 const CashSummary = require('../models/CashSummaryNew')
-
-const OFFICE_SFTP_API_BASE = process.env.OFFICE_SFTP_API_BASE || 'http://24.50.55.130:5000'
-
-async function fetchWithTimeout(url, opts = {}, ms = 15000) {
-  const controller = new AbortController()
-  const t = setTimeout(() => controller.abort(), ms)
-  try {
-    const _fetch = typeof fetch !== 'undefined' ? fetch : (await import('node-fetch')).default
-    return await _fetch(url, { ...opts, signal: controller.signal })
-  } finally {
-    clearTimeout(t)
-  }
-}
+const { readShiftFile } = require('../services/shiftSftp')
 
 async function getShiftNumbersForDate(site, dateYmd) {
   const businessDate = String(dateYmd)
@@ -22,19 +10,7 @@ async function getShiftNumbersForDate(site, dateYmd) {
 }
 
 async function fetchShiftReportContent(site, shift) {
-  if (!OFFICE_SFTP_API_BASE) {
-    console.warn('OFFICE_SFTP_API_BASE not set; cannot fetch shift reports')
-    return null
-  }
-  const url = new URL(`/api/sftp/receive/${encodeURIComponent(shift)}`, OFFICE_SFTP_API_BASE)
-  url.searchParams.set('site', site)
-  url.searchParams.set('type', 'sft')
-  const resp = await fetchWithTimeout(url.toString(), {}, 20000)
-  if (!resp.ok) {
-    console.warn(`Shift ${shift} fetch failed ${resp.status}: ${url}`)
-    return null
-  }
-  const data = await resp.json().catch(() => null)
+  const data = await readShiftFile(site, shift)
   const content = String(data?.content || '').replace(/^\uFEFF/, '')
   return content || null
 }
