@@ -282,6 +282,16 @@ test('manual actions cover active runner-backed modules and use their own worker
   assert.equal(reserved[1].trigger, 'manual-api');
   assert.throws(() => processor({ name: 'gvm-card-sync', data: { runId } }), /Unknown manual cron job/);
 });
+
+test('manual fuel sales estimates require an ordered inclusive date range', () => {
+  const { getManualAction, parseManualParams } = require('../runtime/cronManualActions');
+  const action = getManualAction('fuel-sales-estimates');
+  const oneDay = { fromDate: '2027-01-04', toDate: '2027-01-04' };
+  assert.deepEqual(parseManualParams(action, oneDay), oneDay);
+  assert.throws(() => parseManualParams(action, { fromDate: oneDay.fromDate }), /To date is required/);
+  assert.throws(() => parseManualParams(action, { ...oneDay, toDate: '2027-02-30' }), /valid date/);
+  assert.throws(() => parseManualParams(action, { ...oneDay, toDate: '2027-01-03' }), /on or before/);
+});
 test('socket bridge preserves private room routing and rejects unexpected events', async () => {
   const subscriber = new EventEmitter(); subscriber.subscribe = async () => {}; subscriber.quit = async () => {};
   const seen = []; const redis = { duplicate: () => subscriber, publish: async (channel, body) => subscriber.emit('message', channel, body) };

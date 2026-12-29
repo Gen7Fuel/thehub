@@ -1,8 +1,10 @@
 const express = require("express");
 const router = express.Router();
 const mongoose = require("mongoose");
+const moment = require("moment-timezone");
 const { fromZonedTime } = require("date-fns-tz");
 const { startOfMonth, endOfMonth, parseISO, addDays } = require("date-fns");
+const { getFuelConsumptionForecast, TIMEZONE } = require("../../services/fuelConsumptionForecast");
 
 // Reuse existing registered models safely
 const FuelOrder =
@@ -305,10 +307,14 @@ router.post("/sales-summary", async (req, res) => {
       { $sort: { _id: 1 } },
     ];
 
-    // Concurrently aggregate live and archived sales
-    const [liveSales, archivedSales] = await Promise.all([
+    const today = moment.tz(TIMEZONE).startOf("day");
+    const businessDate = today.format("YYYY-MM-DD");
+    const includeForecast = toMonth.slice(0, 7) === businessDate.slice(0, 7);
+
+    const [liveSales, archivedSales, forecastDays] = await Promise.all([
       FuelSales.aggregate(pipeline),
       FuelSalesArchived.aggregate(pipeline),
+      includeForecast ? getFuelConsumptionForecast(stationFilter, today) : [],
     ]);
 
     // Merge live & archived daily maps safely
@@ -339,6 +345,8 @@ router.post("/sales-summary", async (req, res) => {
     res.json({
       success: true,
       data: result,
+      businessDate,
+      forecastDays,
     });
   } catch (error) {
     console.error("Error fetching fuel sales summary:", error);

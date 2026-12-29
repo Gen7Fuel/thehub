@@ -10,9 +10,10 @@ const fuelSalesSchema = new mongoose.Schema({
   // Array to support multiple grades per day
   salesData: [{
     grade: { type: String, required: true },
-    volume: { type: Number, default: 0 }
+    volume: { type: Number, default: 0 },
+    estVolume: { type: Number }
   }],
-  isLive: { type: Boolean, default: true },
+  isLive: { type: Boolean },
   lastFetchedAt: { type: Date },      // When our server last talked to Supabase
   lastTransactionAt: { type: String }   // The actual MAX(date_time) from the journal
 });

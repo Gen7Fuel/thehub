@@ -3,6 +3,7 @@ const connectDB = require('../config/db');
 const Location = require('../models/Location');
 const FuelStationTank = require('../models/fuel/FuelStationTank');
 const FuelSales = require('../models/fuel/FuelSales');
+const { actualFuelSalesUpdate } = require('../utils/fuelSalesUpdates');
 const { getTankReadingsForDate, getProcessedFuelSales } = require('../services/supaBaseService');
 // Helper to format date as YYYY-MM-DD
 const formatDate = (date) => date.toISOString().split('T')[0];
@@ -114,11 +115,10 @@ async function syncFuelSales() {
               stationId: loc._id,
               date: new Date(currentDate).setHours(0, 0, 0, 0)
             },
-            {
-              salesData,
+            actualFuelSalesUpdate(salesData, {
               dayOfWeek: dayNames[currentDate.getDay()],
               isLive: dateStr === formatDate(today)
-            },
+            }),
             { upsert: true }
           );
           process.stdout.write(`.`); // Small progress indicator

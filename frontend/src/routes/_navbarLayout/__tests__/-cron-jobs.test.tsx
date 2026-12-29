@@ -54,6 +54,17 @@ const jobs: CronJob[] = [
     },
   },
   {
+    key: 'fuel-sales-estimates', name: 'Fuel sales estimates', description: 'Save estimated fuel sales.',
+    expression: '0 7 * * *', timezone: 'America/Toronto', registered: true, manualEnabled: true, trackingEnabled: true,
+    manual: {
+      impact: 'Save estimates for the inclusive date range.',
+      fields: [
+        { name: 'fromDate', label: 'From date', type: 'date', required: true },
+        { name: 'toDate', label: 'To date', type: 'date', required: true },
+      ],
+    },
+  },
+  {
     key: 'cycle-count-weekly', name: 'Weekly cycle count', description: 'Generate cycle counts and archive records.',
     expression: '0 3 * * 0', timezone: 'America/Toronto', registered: true, manualEnabled: true, trackingEnabled: true,
     manual: {
@@ -212,5 +223,23 @@ describe('Cron Jobs', () => {
     if (date) fireEvent.change(confirmation.getByLabelText('Start date'), { target: { value: date } })
     await user.click(confirmation.getByRole('button', { name: 'Confirm run' }))
     expect(mocks.post).toHaveBeenCalledWith('/cron-jobs/cycle-count-weekly/runs', body, expect.anything())
+  })
+
+  it('requires both dates before queuing fuel sales estimates', async () => {
+    setPermissions(true, true)
+    const user = userEvent.setup()
+    renderCronJobs()
+    await user.click(await screen.findByRole('button', { name: 'Run Fuel sales estimates now' }, waitForRoute))
+    const confirmation = within(screen.getByRole('dialog', { name: 'Run Fuel sales estimates' }))
+    const confirm = confirmation.getByRole('button', { name: 'Confirm run' })
+    fireEvent.change(confirmation.getByLabelText('From date'), { target: { value: '2027-01-04' } })
+    await user.click(confirm)
+    expect(confirmation.getByRole('alert').textContent).toContain('To date is required.')
+    expect(mocks.post).not.toHaveBeenCalled()
+
+    fireEvent.change(confirmation.getByLabelText('To date'), { target: { value: '2027-01-10' } })
+    await user.click(confirm)
+    expect(mocks.post).toHaveBeenCalledWith('/cron-jobs/fuel-sales-estimates/runs',
+      { fromDate: '2027-01-04', toDate: '2027-01-10' }, expect.anything())
   })
 })

@@ -18,6 +18,10 @@ const actions = {
     { name: 'attempt', label: 'Attempt', type: 'integer', min: 1, max: 3, defaultValue: 3,
       description: 'Attempts 1 and 2 defer missing opening readings. Attempt 3 saves the available data.' },
   ]),
+  'fuel-sales-estimates': operation('Recalculate and save fuel sales estimates for all eligible stores from the first date through the last date, inclusive.', [
+    { name: 'fromDate', label: 'From date', type: 'date', required: true },
+    { name: 'toDate', label: 'To date', type: 'date', required: true },
+  ]),
   'bulloch-shift-ingestion': operation('Check for recent Bulloch shift files across stores and import missing shifts into cash summaries.'),
   [GVM_CARD_SYNC]: operation('Sync fleet cards from GVM, remove Hub cards absent from the verified list, and queue a review email when needed.'),
   'item-book-sanitization': operation('Reconcile the Item Book with source inventory, including soft deletes and changes to future cycle counts.'),
@@ -75,6 +79,9 @@ function parseManualParams(action, input = {}) {
   }
   if (action === actions['documentation-archive-cleanup'] && params.startDate > params.endDate) {
     throw new Error('Archive start date must be on or before the end date.');
+  }
+  if (action === actions['fuel-sales-estimates'] && params.fromDate > params.toDate) {
+    throw new Error('From date must be on or before To date.');
   }
   return params;
 }
