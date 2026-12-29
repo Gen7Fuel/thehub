@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Location = require('../models/Location');
 const FuelStationTank = require('../models/fuel/FuelStationTank');
 const FuelSales = require('../models/fuel/FuelSales');
+const { actualFuelSalesUpdate } = require('../utils/fuelSalesUpdates');
 const FuelSalesArchived = require('../models/fuel/FuelSalesArchived');
 const FuelStationTankArchived = require('../models/fuel/FuelStationTankArchived');
 const { getTankReadingsForDate, getProcessedFuelSales } = require('../services/supaBaseService');
@@ -30,21 +31,21 @@ const runDailyFuelSync = async () => {
 
         await FuelSales.findOneAndUpdate(
           { stationId: loc._id, date: yesterday },
-          {
-            salesData,
+          actualFuelSalesUpdate(salesData, {
             dayOfWeek: dayNames[yesterday.getDay()],
             isLive: false,
             lastFetchedAt: null,
             lastTransactionAt: null
-          },
+          }),
           { upsert: true }
         );
 
         // Check for Archive (Keep 40 days)
-        const salesCount = await FuelSales.countDocuments({ stationId: loc._id });
+        const salesRetentionQuery = { stationId: loc._id, date: { $lte: new Date(todayStr + 'T00:00:00.000Z') } };
+        const salesCount = await FuelSales.countDocuments(salesRetentionQuery);
         if (salesCount > 40) {
           const moveCount = salesCount - 40;
-          const oldestSales = await FuelSales.find({ stationId: loc._id }).sort({ date: 1 }).limit(moveCount);
+          const oldestSales = await FuelSales.find(salesRetentionQuery).sort({ date: 1 }).limit(moveCount);
 
           if (oldestSales.length > 0) {
             await FuelSalesArchived.insertMany(oldestSales);

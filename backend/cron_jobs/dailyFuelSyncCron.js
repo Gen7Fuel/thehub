@@ -4,6 +4,7 @@ const moment = require('moment-timezone');
 const Location = require('../models/Location');
 const FuelStationTank = require('../models/fuel/FuelStationTank');
 const FuelSales = require('../models/fuel/FuelSales');
+const { actualFuelSalesUpdate } = require('../utils/fuelSalesUpdates');
 const FuelSalesArchived = require('../models/fuel/FuelSalesArchived');
 const FuelStationTankArchived = require('../models/fuel/FuelStationTankArchived');
 const { getTankReadingsForCron, getProcessedFuelSales, purgeOldData } = require('../services/supaBaseService');
@@ -53,14 +54,13 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
           if (salesData && salesData.length > 0) {
             await FuelSales.findOneAndUpdate(
               { stationId: loc._id, date: yesterdayDate },
-              {
-                salesData,
+              actualFuelSalesUpdate(salesData, {
                 // FIX: Calculate day of week from the station's yesterday
                 dayOfWeek: dayNames[stationNow.clone().subtract(1, 'day').day()],
                 isLive: false,
                 lastFetchedAt: null,
                 lastTransactionAt: null // Matches your existing reset logic
-              },
+              }),
               { upsert: true }
             );
             activity.salesBatches++;
@@ -158,10 +158,11 @@ const runSmartSync = async (targetStationId = null, retryAttempt = 1) => {
       }
 
       // --- STEP 3: SALES ARCHIVING ---
-      const salesCount = await FuelSales.countDocuments({ stationId: loc._id });
+      const salesRetentionQuery = { stationId: loc._id, date: { $lte: todayDate } };
+      const salesCount = await FuelSales.countDocuments(salesRetentionQuery);
       if (salesCount > 40) {
         const moveCount = salesCount - 40;
-        const oldestSales = await FuelSales.find({ stationId: loc._id }).sort({ date: 1 }).limit(moveCount);
+        const oldestSales = await FuelSales.find(salesRetentionQuery).sort({ date: 1 }).limit(moveCount);
 
         if (oldestSales.length > 0) {
           await FuelSalesArchived.insertMany(oldestSales);

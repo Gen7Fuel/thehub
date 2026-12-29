@@ -9,6 +9,7 @@ const jobsByModule = {
   cycleCountCron: ['cycle-count-cso', 'Mongo cycle-count CSO sync', 'Refresh prior-day inventory values from CSO.'],
   cycleCountReportCron: ['cycle-count-snapshot', 'Postgres cycle-count snapshot', 'Refresh completed and scheduled cycle-count inventory.'],
   cycleCountWeeklyInstanceCron: ['cycle-count-weekly', 'Weekly cycle-count generation and archive', 'Generate weekly instances and archive historical records.'],
+  fuelSalesEstimatesCron: ['fuel-sales-estimates', 'Fuel sales estimates', 'Store daily fuel sales estimates for the upcoming seven days.'],
   dailyFuelSyncCron: ['smart-fuel-sync', 'Smart fuel sync', 'Sync fuel sales and tank readings in each station’s local window.'],
   dashboardCacheCron: [DASHBOARD_CACHE, 'Dashboard cache refresh', 'Refresh cached dashboard data for store locations.'],
   fetchBullochShiftsCron: ['bulloch-shift-ingestion', 'Bulloch shift ingestion', 'Import shift files and update cash summaries.'],

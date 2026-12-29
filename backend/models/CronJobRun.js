@@ -15,7 +15,7 @@ const schema = new mongoose.Schema({
     enum: ['queued', 'running', 'succeeded', 'partial', 'failed', 'skipped', 'interrupted'],
     required: true,
   },
-  trigger: { type: String, enum: ['scheduled', 'manual-ui', 'manual-api'], required: true },
+  trigger: { type: String, enum: ['scheduled', 'manual-ui', 'manual-api', 'cli'], required: true },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   site: String,
   params: mongoose.Schema.Types.Mixed,

@@ -5,8 +5,10 @@ const { logChange } = require('../../middleware/changeLogger');
 const Location = require("../../models/Location");
 const FuelStationTank = require("../../models/fuel/FuelStationTank");
 const FuelSales = require("../../models/fuel/FuelSales");
+const FuelSalesArchived = require("../../models/fuel/FuelSalesArchived");
 const FuelOrder = require("../../models/fuel/FuelOrder");
 const { createKardpollSalesResolver } = require("../../services/kardpollFuelSales");
+const { getAverageSales } = require("../../utils/fuelSalesEstimates");
 const {
   getLiveTankVolumes,
   getSingleTankHistoryByDay,
@@ -109,80 +111,6 @@ router.get("/stations", async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
-// Native Helper: Get 3-week average for a specific day of week
-async function getAverageSales(stationId, targetDate, getCardlockSales, getPosGrade) {
-  const dayOfWeek = targetDate.clone().locale("en").format("dddd");
-  const startOfTarget = new Date(`${targetDate.format("YYYY-MM-DD")}T00:00:00.000Z`);
-
-  // Fetch up to 5 instances to increase the chance of finding 3 "good" data points
-  const pastSales = await FuelSales.find({
-    stationId,
-    dayOfWeek,
-    date: { $lt: startOfTarget },
-  })
-    .sort({ date: -1 })
-    .limit(5)
-    .lean();
-
-  const posByDate = new Map();
-  for (const record of pastSales) {
-    const date = record.date.toISOString().slice(0, 10);
-    if (!posByDate.has(date)) posByDate.set(date, record.salesData);
-  }
-  const recentWeekdays = Array.from({ length: 5 }, (_, index) =>
-    targetDate.clone().subtract(index + 1, "weeks").format("YYYY-MM-DD"),
-  );
-  const dates = [...new Set([...posByDate.keys(), ...recentWeekdays])];
-  const cardlockByDate = await getCardlockSales(dates);
-  const sampleDates = dates.filter(date =>
-    posByDate.has(date) || cardlockByDate.get(date)?.volumes.size,
-  ).sort().reverse().slice(0, 5);
-
-  // Combine POS and Cardlock for each business date before filtering outliers.
-  const gradeVolumes = Object.create(null);
-  for (const date of sampleDates) {
-    const dailyVolumes = new Map(cardlockByDate.get(date)?.volumes);
-    for (const { grade, volume } of posByDate.get(date) ?? []) {
-      const tankGrade = getPosGrade(grade);
-      dailyVolumes.set(tankGrade, (dailyVolumes.get(tankGrade) ?? 0) + (volume || 0));
-    }
-    for (const [grade, volume] of dailyVolumes) {
-      if (volume <= 0) continue;
-      gradeVolumes[grade] ??= [];
-      gradeVolumes[grade].push(volume);
-    }
-  }
-
-  const averages = Object.create(null);
-
-  Object.keys(gradeVolumes).forEach((grade) => {
-    let volumes = gradeVolumes[grade];
-
-    if (volumes.length > 2) {
-      // Need at least 3 points to detect an outlier effectively
-      volumes = volumes.filter((val, index, self) => {
-        const others = self.filter((_, i) => i !== index);
-        const avgOfOthers = others.reduce((a, b) => a + b, 0) / others.length;
-
-        const isTooLow = val < avgOfOthers * 0.5; // 50% below average
-        const isTooHigh = val > avgOfOthers * 1.5; // 50% above average
-
-        return !isTooLow && !isTooHigh;
-      });
-    }
-
-    if (volumes.length > 0) {
-      const finalVolumes = volumes.slice(0, 3);
-      const sum = finalVolumes.reduce((a, b) => a + b, 0);
-      averages[grade] = sum / finalVolumes.length;
-    } else {
-      averages[grade] = 0;
-    }
-  });
-
-  return averages;
-}
 
 /**
  * GET /api/fuel-station-tanks/history/:tankId
@@ -396,6 +324,10 @@ router.get("/reconciliation/:stationId", async (req, res) => {
   }
 });
 
+async function findHistoricalFuelSales(query) {
+  return await FuelSales.findOne(query).lean() ?? await FuelSalesArchived.findOne(query).lean();
+}
+
 router.get("/station/:stationId", async (req, res) => {
   try {
     const { stationId } = req.params;
@@ -423,7 +355,41 @@ router.get("/station/:stationId", async (req, res) => {
       !tanks.some(tank => tank.grade === "Regular") ? "E15" : "Regular";
     const getCardlockSales = await createKardpollSalesResolver(station, regularGrade);
     const getPosGrade = grade => grade === "Regular" ? regularGrade : grade;
-    const estimateSales = day => getAverageSales(stationId, day, getCardlockSales, getPosGrade);
+    const tankGrades = [...new Set(tanks.map(tank => tank.grade))];
+    const utcMidnight = new Date(`${targetDay}T00:00:00.000Z`);
+    const savedByDay = new Map();
+    if (!isPast && tankGrades.length) {
+      const estimateRecords = await FuelSales.find({
+        stationId,
+        date: {
+          $gte: new Date(`${stationNow.format("YYYY-MM-DD")}T00:00:00.000Z`),
+          $lte: utcMidnight,
+        },
+        "salesData.estVolume": { $type: "number" },
+      }).select("date salesData.grade salesData.estVolume").lean();
+
+      for (const record of estimateRecords) {
+        const date = record.date.toISOString();
+        const estimates = savedByDay.get(date) ?? new Map();
+        for (const { grade, estVolume } of record.salesData) {
+          if (Number.isFinite(estVolume) && estVolume > 0 && !estimates.has(grade)) {
+            estimates.set(grade, estVolume);
+          }
+        }
+        savedByDay.set(date, estimates);
+      }
+    }
+
+    async function estimateSales(day) {
+      const saved = savedByDay.get(`${day.format("YYYY-MM-DD")}T00:00:00.000Z`) ?? new Map();
+      const missingGrades = tankGrades.filter(grade => !saved.has(grade));
+      const estimates = Object.fromEntries(saved);
+      if (missingGrades.length) {
+        const fallback = await getAverageSales(stationId, day, getCardlockSales, getPosGrade);
+        for (const grade of missingGrades) estimates[grade] = fallback[grade] ?? 0;
+      }
+      return estimates;
+    }
     const [avgSales, cardlockByDate] = await Promise.all([
       isPast ? {} : estimateSales(targetDate),
       getCardlockSales([targetDay]),
@@ -532,23 +498,32 @@ router.get("/station/:stationId", async (req, res) => {
     // 5. Fetch Target Day Records
     const startOfTarget = targetDate.clone().startOf("day").toDate();
     const endOfTarget = targetDate.clone().endOf("day").toDate();
-    const utcMidnight = new Date(`${dateStr}T00:00:00.000Z`);
-
     const salesQuery = { stationId, date: { $in: [utcMidnight, startOfTarget] } };
-    const [orders, actualSalesRecord] = await Promise.all([
+    const [orders, actualSalesRecord, savedEstimatesRecord] = await Promise.all([
       FuelOrder.find({
         station: stationId,
         currentStatus: { $ne: "Cancelled" },
         estimatedDeliveryDate: { $gte: startOfTarget, $lte: endOfTarget },
       }).lean(),
 
-      FuelSales.findOne(salesQuery).lean(),
+      isPast
+        ? findHistoricalFuelSales({ ...salesQuery, "salesData.volume": { $type: "number" } })
+        : FuelSales.findOne(salesQuery).lean(),
+      isPast
+        ? findHistoricalFuelSales({ stationId, date: utcMidnight, "salesData.estVolume": { $type: "number" } })
+        : null,
     ]);
     const posVolumes = new Map();
     for (const { grade, volume } of actualSalesRecord?.salesData ?? []) {
       const tankGrade = getPosGrade(grade);
       posVolumes.set(tankGrade, (posVolumes.get(tankGrade) ?? 0) + (volume || 0));
     }
+    // The estimator stores totals under the resolved tank grade.
+    const savedEstimates = new Map(
+      (savedEstimatesRecord?.salesData ?? [])
+        .filter(({ estVolume }) => Number.isFinite(estVolume))
+        .map(({ grade, estVolume }) => [grade, estVolume]),
+    );
 
     // 6. Enrichment Logic
     const enrichedTanks = tanks.map((tank) => {
@@ -561,6 +536,7 @@ router.get("/station/:stationId", async (req, res) => {
         tanks.filter((t) => t.grade === tank.grade).length || 1;
       const posVolume = posVolumes.get(tank.grade) ?? 0;
       const cardlockVolume = cardlockSales.volumes.get(tank.grade) ?? 0;
+      const savedEstimate = savedEstimates.get(tank.grade);
 
       // --- E15 LOGIC TWEAK ---
       // If the tank grade is Regular, look up both Regular and E15 volumes within target day orders
@@ -620,6 +596,7 @@ router.get("/station/:stationId", async (req, res) => {
         }
 
         if (isPast) {
+          // Keep the historical actual-sales field used by existing callers.
           estSalesL = (posVolume + cardlockVolume) / tanksOfSameGrade;
         } else {
           estSalesL = (avgSales[tank.grade] || 0) / tanksOfSameGrade;
@@ -637,6 +614,7 @@ router.get("/station/:stationId", async (req, res) => {
         ...tank,
         openingL: Math.round(openingL),
         estSalesL: Math.round(estSalesL),
+        savedEstSalesL: savedEstimate == null ? null : savedEstimate / tanksOfSameGrade,
         currentSalesL: Math.round(currentSalesL),
         closingL: Math.round(closingL),
         orderL: Math.round(splitOrders),
@@ -653,352 +631,6 @@ router.get("/station/:stationId", async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
-
-// router.get('/station/:stationId', async (req, res) => {
-//   try {
-//     // const { stationId } = req.params;
-//     // const selectedDate = new Date(req.query.date);
-//     // const today = new Date();
-//     // today.setHours(0, 0, 0, 0);
-
-//     // const compareDate = new Date(selectedDate);
-//     // compareDate.setHours(0, 0, 0, 0);
-
-//     // const isPast = compareDate < today;
-//     // const isToday = compareDate.getTime() === today.getTime();
-//     // const isFuture = compareDate > today;
-//     const { stationId } = req.params;
-//     const { date: dateStr } = req.query; // e.g., "2026-04-22"
-
-//     const location = await Location.findById(stationId).lean();
-//     const tz = location.timezone || 'America/Toronto';
-
-//     // "Today" relative to the station's location
-//     const stationNow = moment().tz(tz).startOf('day');
-//     const compareDate = moment.tz(dateStr, tz).startOf('day');
-
-//     const isPast = compareDate.isBefore(stationNow);
-//     const isToday = compareDate.isSame(stationNow);
-//     const isFuture = compareDate.isAfter(stationNow);
-
-//     // Normalize start/end for queries
-//     const startOfDay = compareDate.clone().startOf('day').toDate();
-//     const endOfDay = compareDate.clone().endOf('day').toDate();
-
-//     // const [tanks, avgSales] = await Promise.all([
-//     //   FuelStationTank.find({ stationId }).lean(),
-//     //   getAverageSales(stationId, selectedDate)
-//     // ]);
-
-//     const [tanks, avgSales] = await Promise.all([
-//       FuelStationTank.find({ stationId }).lean(),
-//       getAverageSales(stationId, compareDate.toDate()) // Use the moment object
-//     ]);
-
-//     // PIPELINE: Aggregate all tanks of the same grade into one "Grade Volume"
-//     let gradePipeline = {};
-
-//     if (isFuture || isToday) {
-//       // Initialize the pipeline with the sum of all tanks per grade for Today
-//       tanks.forEach(tank => {
-//         // const todayHist = tank.historicalVolume?.find(h =>
-//         //   new Date(h.date).toDateString() === today.toDateString()
-//         // );
-//         const todayHist = tank.historicalVolume?.find(h =>
-//           moment(h.date).tz(tz).format('YYYY-MM-DD') === dateStr
-//         );
-//         const startVol = todayHist?.openingVolume || 0;
-//         gradePipeline[tank.grade] = (gradePipeline[tank.grade] || 0) + startVol;
-//       });
-
-//       // If looking at a future date, run the daily recursion
-//       if (isFuture) {
-//         let tempDate = new Date(today);
-//         while (tempDate < compareDate) {
-//           const dayAvg = await getAverageSales(stationId, tempDate);
-//           const dayOrders = await FuelOrder.find({
-//             station: stationId,
-//             estimatedDeliveryDate: {
-//               $gte: new Date(tempDate).setHours(0, 0, 0, 0),
-//               $lte: new Date(tempDate).setHours(23, 59, 59, 999)
-//             }
-//           }).lean();
-
-//           // Calculate for each grade across all its tanks
-//           Object.keys(gradePipeline).forEach(grade => {
-//             const dailyOrderVol = dayOrders.reduce((sum, order) => {
-//               const item = order.items.find(i => i.grade === grade);
-//               return sum + (item?.ltrs || 0);
-//             }, 0);
-
-//             const dailySales = dayAvg[grade] || 0;
-//             // Carrying the total grade volume forward
-//             gradePipeline[grade] = (gradePipeline[grade] + dailyOrderVol) - dailySales;
-//           });
-
-//           tempDate.setDate(tempDate.getDate() + 1);
-//         }
-//       }
-//     }
-
-//     // Fetch orders and actual sales for the target date
-//     const [orders, actualSalesRecord] = await Promise.all([
-//       FuelOrder.find({
-//         station: stationId,
-//         estimatedDeliveryDate: { $gte: startOfDay, $lte: endOfDay }
-//       }).lean(),
-//       FuelSales.findOne({
-//         stationId,
-//         date: { $gte: startOfDay, $lte: endOfDay }
-//       }).lean()
-//     ]);
-
-//     // const enrichedTanks = tanks.map(tank => {
-//     //   let openingL = 0;
-//     //   let estSalesL = 0;
-//     //   let currentSalesL = 0;
-//     //   let closingL = 0;
-
-//     //   // Sales are usually grade-based, so we split them across tanks of the same grade
-//     //   // (Assuming equal draw or just for display purposes)
-//     //   const tanksOfSameGrade = tanks.filter(t => t.grade === tank.grade).length;
-//     //   const salesEntry = actualSalesRecord?.salesData?.find(s => s.grade === tank.grade);
-
-//     //   const gradeOrders = orders.reduce((sum, order) => {
-//     //     const item = order.items.find(i => i.grade === tank.grade);
-//     //     return sum + (item?.ltrs || 0);
-//     //   }, 0);
-
-//     //   if (isPast || isToday) {
-//     //     const hist = tank.historicalVolume?.find(h =>
-//     //       new Date(h.date).toISOString().split('T')[0] === selectedDate.toISOString().split('T')[0]
-//     //     );
-//     //     openingL = hist?.openingVolume || 0;
-
-//     //     if (isPast) {
-//     //       // Show actual historical sales split by tank
-//     //       estSalesL = (salesEntry?.volume || 0) / tanksOfSameGrade;
-//     //       closingL = hist?.closingVolume || 0;
-//     //     } else {
-//     //       estSalesL = (avgSales[tank.grade] || 0) / tanksOfSameGrade;
-//     //       currentSalesL = (actualSalesRecord?.isLive) ? (salesEntry?.volume || 0) / tanksOfSameGrade : 0;
-//     //       closingL = (openingL + gradeOrders) - estSalesL;
-//     //     }
-//     //   }
-//     //   // else if (isFuture) {
-//     //   //   // FUTURE: Use the recursive pipeline total divided by number of tanks
-//     //   //   openingL = (gradePipeline[tank.grade] || 0) / tanksOfSameGrade;
-//     //   //   estSalesL = (avgSales[tank.grade] || 0) / tanksOfSameGrade;
-//     //   //   closingL = (openingL + gradeOrders) - estSalesL;
-//     //   // }
-//     //   else if (isFuture) {
-//     //     // FIX: Instead of giving the WHOLE pipeline volume to each tank,
-//     //     // divide it by the number of tanks so the frontend SUM is correct.
-
-//     //     const totalGradeVolume = (gradePipeline[tank.grade] || 0);
-
-//     //     // Calculate the Opening, Sales, and Closing for the WHOLE grade first
-//     //     const totalOpening = totalGradeVolume;
-//     //     const totalSales = (avgSales[tank.grade] || 0);
-//     //     const totalClosing = (totalOpening + gradeOrders) - totalSales;
-
-//     //     // Split them equally across the tanks
-//     //     openingL = totalOpening / tanksOfSameGrade;
-//     //     estSalesL = totalSales / tanksOfSameGrade;
-//     //     closingL = totalClosing / tanksOfSameGrade;
-//     //   }
-//     //   return {
-//     //     ...tank,
-//     //     openingL: Math.round(openingL),
-//     //     estSalesL: Math.round(estSalesL),
-//     //     currentSalesL: Math.round(currentSalesL),
-//     //     closingL: Math.round(closingL)
-//     //   };
-//     // });
-//     const enrichedTanks = tanks.map(tank => {
-//       let openingL = 0;
-//       let estSalesL = 0;
-//       let currentSalesL = 0;
-//       let closingL = 0;
-
-//       const tanksOfSameGrade = tanks.filter(t => t.grade === tank.grade).length;
-//       const salesEntry = actualSalesRecord?.salesData?.find(s => s.grade === tank.grade);
-
-//       // Total volume ordered for this specific grade today
-//       const totalGradeOrders = orders.reduce((sum, order) => {
-//         const item = order.items.find(i => i.grade === tank.grade);
-//         return sum + (item?.ltrs || 0);
-//       }, 0);
-
-//       // DIVIDE the orders by number of tanks so the frontend sum is correct
-//       const splitOrders = totalGradeOrders / tanksOfSameGrade;
-
-//       if (isPast || isToday) {
-//         // const hist = tank.historicalVolume?.find(h =>
-//         //   new Date(h.date).toISOString().split('T')[0] === selectedDate.toISOString().split('T')[0]
-//         // );
-//         // Replace the .find inside enrichedTanks:
-//         const hist = tank.historicalVolume?.find(h =>
-//           moment(h.date).tz(tz).format('YYYY-MM-DD') === dateStr
-//         );
-
-//         openingL = hist?.openingVolume || 0;
-
-//         if (isPast) {
-//           estSalesL = (salesEntry?.volume || 0) / tanksOfSameGrade;
-//           closingL = hist?.closingVolume || 0;
-//         } else {
-//           // TODAY logic
-//           estSalesL = (avgSales[tank.grade] || 0) / tanksOfSameGrade;
-//           currentSalesL = (actualSalesRecord?.isLive) ? (salesEntry?.volume || 0) / tanksOfSameGrade : 0;
-
-//           // FIX: Ensure closing volume includes the split orders
-//           closingL = (openingL + splitOrders) - estSalesL;
-//         }
-//       }
-//       else if (isFuture) {
-//         const totalGradeVolume = (gradePipeline[tank.grade] || 0);
-//         const totalSales = (avgSales[tank.grade] || 0);
-
-//         // Split everything equally
-//         openingL = totalGradeVolume / tanksOfSameGrade;
-//         estSalesL = totalSales / tanksOfSameGrade;
-//         // Closing = (Grade Opening / n + Grade Orders / n) - (Grade Sales / n)
-//         closingL = (openingL + splitOrders) - estSalesL;
-//       }
-
-//       return {
-//         ...tank,
-//         openingL: Math.round(openingL),
-//         estSalesL: Math.round(estSalesL),
-//         currentSalesL: Math.round(currentSalesL),
-//         closingL: Math.round(closingL),
-//         orderL: Math.round(splitOrders) // Adding this helps debugging on frontend
-//       };
-//     });
-
-//     // res.json(enrichedTanks);
-//     res.json({
-//       tanks: enrichedTanks,
-//       // Add this metadata to the top level of the response
-//       lastTransaction: actualSalesRecord?.lastTransactionAt || null
-//     });
-//   } catch (err) {
-//     res.status(500).json({ message: err.message });
-//   }
-// });
-
-// GET /api/fuel-station-tanks/sync-all-volumes
-// router.get('/sync-all-volumes', async (req, res) => {
-//   try {
-//     const liveReadings = await getLiveTankVolumes();
-//     // Populate stationId to access stationName and csoCode
-//     const allTanks = await FuelStationTank.find({}).populate('stationId');
-
-//     const updatePromises = allTanks.map(async (tank) => {
-//       const reading = liveReadings.find(r =>
-//         r.Station_SK === tank.stationId?.csoCode &&
-//         Number(r.Tank_No) === tank.tankNo
-//       );
-
-//       let updatedDoc = tank;
-//       if (reading) {
-//         updatedDoc = await FuelStationTank.findByIdAndUpdate(tank._id, {
-//           currentVolume: Math.round(reading.Volume),
-//           lastUpdatedVolumeReadingDateTime: reading.ReadingTime
-//         }, { new: true }).populate('stationId'); // Re-populate for the response
-//       }
-
-//       // Return a flattened object so stationName is at the top level
-//       return {
-//         ...updatedDoc.toObject(),
-//         stationName: updatedDoc.stationId?.stationName || "Unknown"
-//       };
-//     });
-
-//     const results = await Promise.all(updatePromises);
-//     res.json(results);
-//   } catch (err) {
-//     res.status(500).json({ message: err.message });
-//   }
-// });
-
-// router.get('/sync-all-volumes', async (req, res) => {
-//   try {
-//     const liveReadings = await getLiveTankVolumes();
-//     const allTanks = await FuelStationTank.find({}).populate('stationId');
-
-//     const updatePromises = allTanks.map(async (tank) => {
-//       const reading = liveReadings.find(r =>
-//         r.Station_SK === tank.stationId?.csoCode &&
-//         Number(r.Tank_No) === tank.tankNo
-//       );
-
-//       let statusString = "No latest reading available";
-//       let currentVolume = tank.currentVolume;
-
-//       if (reading) {
-//         // 1. Get current date at the station's timezone
-//         const stationTimezone = tank.stationId?.timezone || 'UTC';
-//         const nowAtStation = new Intl.DateTimeFormat('en-CA', {
-//           timeZone: stationTimezone,
-//           year: 'numeric', month: '2-digit', day: '2-digit'
-//         }).format(new Date()); // Returns YYYY-MM-DD
-
-//         const yesterdayAtStation = format(subDays(new Date(nowAtStation), 1), 'yyyy-MM-dd');
-//         const readingDateStr = reading.ReadingDate; // Already YYYY-MM-DD from Supabase
-
-//         // 2. Logic Check
-//         if (readingDateStr === nowAtStation) {
-//           statusString = reading.ReadingTime; // Normal
-//         } else if (readingDateStr === yesterdayAtStation) {
-//           statusString = `${reading.ReadingTime} (Yesterday)`;
-//         } else {
-//           statusString = "No latest reading available";
-//         }
-
-//         currentVolume = Math.round(reading.Volume);
-//       } else if (tank.lastUpdatedVolumeReadingDateTime?.includes("(Manual)")) {
-//         // ATG failed, but check if we have a manual reading
-//         // Format is "HH:mm YYYY-MM-DD (Manual)"
-//         const parts = tank.lastUpdatedVolumeReadingDateTime.split(" ");
-//         const manualDateStr = parts[1]; // Get YYYY-MM-DD
-
-//         const stationTimezone = tank.stationId?.timezone || 'UTC';
-//         const nowAtStation = new Intl.DateTimeFormat('en-CA', {
-//           timeZone: stationTimezone,
-//           year: 'numeric', month: '2-digit', day: '2-digit'
-//         }).format(new Date());
-
-//         const yesterdayAtStation = format(subDays(new Date(nowAtStation), 1), 'yyyy-MM-dd');
-
-//         if (manualDateStr === nowAtStation) {
-//           statusString = tank.lastUpdatedVolumeReadingDateTime; // Keep as is
-//         } else if (manualDateStr === yesterdayAtStation) {
-//           // Inject (Yesterday) before (Manual)
-//           statusString = `${parts[0]} ${parts[1]} (Yesterday) (Manual)`;
-//         } else {
-//           statusString = "No latest reading available";
-//         }
-//       }
-
-//       const updatedDoc = await FuelStationTank.findByIdAndUpdate(tank._id, {
-//         currentVolume: currentVolume,
-//         lastUpdatedVolumeReadingDateTime: statusString
-//       }, { new: true }).populate('stationId');
-
-//       return {
-//         ...updatedDoc.toObject(),
-//         stationName: updatedDoc.stationId?.stationName || "Unknown"
-//       };
-//     });
-
-//     const results = await Promise.all(updatePromises);
-//     res.json(results);
-//   } catch (err) {
-//     res.status(500).json({ message: err.message });
-//   }
-// });
 
 router.get("/sync-all-volumes", async (req, res) => {
   try {

@@ -632,6 +632,7 @@ function StationStrip({
           grade: gradeKey,
           opening: 0,
           estSales: 0,
+          savedEstSales: null,
           currentSales: 0,
           closing: 0,
           minLimit: 0,
@@ -642,6 +643,9 @@ function StationStrip({
       // Summing values from the enriched backend fields
       summary[gradeKey].opening += tank.openingL || 0;
       summary[gradeKey].estSales += tank.estSalesL || 0;
+      if (typeof tank.savedEstSalesL === "number") {
+        summary[gradeKey].savedEstSales = (summary[gradeKey].savedEstSales ?? 0) + tank.savedEstSalesL;
+      }
       summary[gradeKey].currentSales += tank.currentSalesL || 0;
       summary[gradeKey].closing += tank.closingL || 0;
       summary[gradeKey].minLimit += tank.minVolumeCapacity || 0;
@@ -800,11 +804,14 @@ function StationStrip({
                       <th className="py-1.5 px-3 text-[9px] font-black text-slate-500 uppercase text-right">
                         {isFuture ? "Est Opening" : "Opening"} (L)
                       </th>
-                      {/* Label changes: "Sales" for past, "Est Sales" for now/future */}
                       <th className="py-1.5 px-3 text-[9px] font-black text-slate-500 uppercase text-right">
-                        {isPast ? "Sales" : "Est Sales"} (L)
+                        Est. Sales (L)
                       </th>
-                      {/* Hide Current column if not Today */}
+                      {isPast && (
+                        <th className="py-1.5 px-3 text-[9px] font-black text-slate-500 uppercase text-right">
+                          Sales (L)
+                        </th>
+                      )}
                       {isToday && (
                         <th className="py-1.5 px-3 text-[9px] font-black text-slate-500 uppercase text-right">
                           <div className="flex items-center justify-end gap-1.5">
@@ -845,7 +852,7 @@ function StationStrip({
                     {isTanksLoading ? (
                       <tr>
                         <td
-                          colSpan={isToday ? 5 : 4}
+                          colSpan={isPast || isToday ? 5 : 4}
                           className="p-4 text-center"
                         >
                           <Loader2 className="h-4 w-4 animate-spin mx-auto text-slate-300" />
@@ -854,7 +861,7 @@ function StationStrip({
                     ) : isTanksError ? (
                       <tr>
                         <td
-                          colSpan={isToday ? 5 : 4}
+                          colSpan={isPast || isToday ? 5 : 4}
                           className="p-4 text-center text-[10px] font-bold uppercase text-red-400"
                         >
                           Unable to load tank data
@@ -913,9 +920,16 @@ function StationStrip({
                             </td>
 
                             <td className="py-1.5 px-3 text-right font-mono text-[11px] font-bold text-slate-400">
-                              {item.estSales.toLocaleString()}
+                              {isPast
+                                ? item.savedEstSales?.toLocaleString(undefined, { maximumFractionDigits: 0 }) ?? "—"
+                                : item.estSales.toLocaleString(undefined, { maximumFractionDigits: 0 })}
                             </td>
 
+                            {isPast && (
+                              <td className="py-1.5 px-3 text-right font-mono text-[11px] font-bold text-slate-600">
+                                {item.estSales.toLocaleString()}
+                              </td>
+                            )}
                             {isToday && (
                               <td className="py-1.5 px-3 text-right font-mono text-[11px] font-bold text-blue-600">
                                 {item.currentSales.toLocaleString()}

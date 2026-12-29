@@ -46,6 +46,9 @@ module.exports = {
     const { runSftIngestionCron } = require('../../cron_jobs/fetchBullochShiftsCron');
     await runSftIngestionCron();
   },
+  'fuel-sales-estimates': async (params) => {
+    return require('../../services/fuelSalesEstimates').runFuelSalesEstimates(params);
+  },
   'item-book-sanitization': async () => {
     const { runSanitizeItemBk } = require('../../cron_jobs/itemBkSanitizationCron');
     try {

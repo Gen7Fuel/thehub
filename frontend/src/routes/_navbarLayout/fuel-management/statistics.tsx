@@ -55,7 +55,7 @@ import {
 } from "date-fns";
 
 import { VolumePipelineChart } from "@/components/custom/fuelStatistics/VolumePipelineChart";
-import { DeliveryVsConsumptionChart } from "@/components/custom/fuelStatistics/DeliveryVsConsumptionChart";
+import { DeliveryVsConsumptionChart, type DailySalesRecord, type ConsumptionForecastDay } from "@/components/custom/fuelStatistics/DeliveryVsConsumptionChart";
 import { SupplierRackVolumeChart } from "@/components/custom/fuelStatistics/SupplierRackVolumeChart";
 import { CarrierBadgeAllocationChart } from "@/components/custom/fuelStatistics/CarrierBadgeAllocationChart";
 import { ScheduleComplianceExceptionCenter } from "@/components/custom/fuelStatistics/ScheduleComplianceExceptionCenter";
@@ -279,23 +279,26 @@ function FuelStatisticsComponent() {
     },
   );
   // --- Query 2: Backend Daily Sales Summary (FuelSales + FuelSalesArchived) ---
-  const { data: rawSalesResponse = EMPTY_ROWS, isLoading: isSalesLoading } = useQuery({
+  const { data: salesSummary, isLoading: isSalesLoading } = useQuery({
     queryKey: ["sales-summary", selectedStationIds, fromMonth, toMonth],
     queryFn: async () => {
       if (selectedStationIds.length === 0 || !fromMonth || !toMonth) {
-        return [];
+        return null;
       }
       const data = await fuelStatisticsService
-        .salesSummary<any>(selectedStationIds, fromMonth, toMonth)
+        .salesSummary<{ data: DailySalesRecord[]; businessDate?: string; forecastDays?: ConsumptionForecastDay[] }>(
+          selectedStationIds, fromMonth, toMonth,
+        )
         .catch((err) => {
-          if (handleApiErrorCheck(err)) return { data: [] };
+            if (handleApiErrorCheck(err)) return null;
           throw err;
         });
-      return data?.data || [];
+        return data;
     },
     enabled:
       selectedStationIds.length > 0 && Boolean(fromMonth) && Boolean(toMonth),
   });
+  const rawSalesResponse = salesSummary?.data ?? EMPTY_ROWS;
 
   const gradeOptions = useMemo(() => {
     const recorded = new Set<string>();
@@ -976,6 +979,8 @@ function FuelStatisticsComponent() {
             <DeliveryVsConsumptionChart
               orders={rawOrdersResponse}
               sales={rawSalesResponse}
+              businessDate={salesSummary?.businessDate}
+              forecastDays={salesSummary?.forecastDays}
               selectedGrades={selectedGrades}
               fromMonth={fromMonth}
               toMonth={toMonth}

@@ -1,7 +1,9 @@
 const express = require('express');
+const moment = require('moment-timezone');
 const router = express.Router();
 const Location = require('../../models/Location');
 const FuelSales = require('../../models/fuel/FuelSales');
+const { actualFuelSalesUpdate } = require('../../utils/fuelSalesUpdates');
 const { getProcessedFuelSales } = require('../../services/supaBaseService');
 const { logChange } = require('../../middleware/changeLogger');
 
@@ -11,19 +13,18 @@ router.post('/sync/:stationId', async (req, res) => {
     const loc = await Location.findById(stationId);
     if (!loc || !loc.csoCode) return res.status(404).send('Station or CSO code not found');
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = moment.tz(loc.timezone || 'America/Toronto').format('YYYY-MM-DD');
     const { salesData, lastTransaction } = await getProcessedFuelSales(loc.csoCode, todayStr);
-    const salesDate = new Date().setHours(0, 0, 0, 0);
+    const salesDate = new Date(todayStr + 'T00:00:00.000Z');
     const before = await FuelSales.findOne({ stationId, date: salesDate }).lean();
 
     const updated = await FuelSales.findOneAndUpdate(
       { stationId, date: salesDate },
-      {
-        salesData,
+      actualFuelSalesUpdate(salesData, {
         isLive: true,
         lastFetchedAt: new Date(), // Actual fetch time
         lastTransactionAt: lastTransaction ? String(lastTransaction) : null
-      },
+      }),
       { upsert: true, new: true }
     );
 

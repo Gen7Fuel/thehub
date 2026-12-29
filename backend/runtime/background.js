@@ -5,7 +5,7 @@ const WORKER_MODULES = [
 ];
 const CRON_MODULES = [
   'cycleCountCron', 'auditIssueReportCron', 'mongoCsvExportCron', 'logArchiveCron',
-  'archiveOldNotification', 'logoutUsersCron', 'dashboardCacheCron', 'dailyFuelSyncCron',
+  'archiveOldNotification', 'logoutUsersCron', 'dashboardCacheCron', 'dailyFuelSyncCron', 'fuelSalesEstimatesCron',
   'weeklyArReportCron', 'itemBkSanitizationCron', 'cycleCountReportCron',
   'syncStgLiveFuelPriceCron', 'syncDailyStgLiveFuelCron', 'fetchBullochShiftsCron',
   'autoSumitCashSummaryReportCron', 'postgresParquetExportCron', 'arCustomerSyncCron',
