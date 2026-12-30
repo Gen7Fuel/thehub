@@ -1,7 +1,7 @@
 import { createFileRoute, Link, Outlet } from '@tanstack/react-router'
-import { useState } from 'react'
-import { cashRecService } from '@/api/cash-rec/cash-rec.service'
-import { fuelStationTanksService } from '@/api/fuel-management/fuel-station-tanks.service'
+// import { useState } from 'react'
+// import { cashRecService } from '@/api/cash-rec/cash-rec.service'
+// import { fuelStationTanksService } from '@/api/fuel-management/fuel-station-tanks.service'
 import { useAuth } from "@/context/AuthContext";
 import { MasterDetailShell } from "@/components/custom/masterDetailShell";
 
@@ -19,42 +19,42 @@ export const Route = createFileRoute('/_navbarLayout/settings')({
 function RouteComponent() {
 
   const { user } = useAuth();
-  const [syncing, setSyncing] = useState(false);
-  const [syncMessage, setSyncMessage] = useState('');
+  // const [syncing, setSyncing] = useState(false);
+  // const [syncMessage, setSyncMessage] = useState('');
 
-  const [arReportSending, setArReportSending] = useState(false);
-  const [arReportMessage, setArReportMessage] = useState('');
+  // const [arReportSending, setArReportSending] = useState(false);
+  // const [arReportMessage, setArReportMessage] = useState('');
   // Retrieve access permissions from Auth provider
   // const access = user?.access || "{}" //markpoint
   const access = user?.access || {}
 
   // NEW SYNC HANDLER
-  const handleManualSync = async () => {
-    if (!confirm("This will pull sales and tank data for yesterday/today. Continue?")) return;
+  // const handleManualSync = async () => {
+  //   if (!confirm("This will pull sales and tank data for yesterday/today. Continue?")) return;
 
-    setSyncing(true);
-    setSyncMessage('');
-    try {
-      const result = await fuelStationTanksService.manualDailySync();
-      setSyncMessage(result.message);
-    } catch (err: any) {
-      setSyncMessage(err.message || 'Manual sync failed');
-    } finally {
-      setSyncing(false);
-    }
-  };
-  const handleSendWeeklyArReport = async () => {
-    setArReportSending(true);
-    setArReportMessage('');
-    try {
-      const result = await cashRecService.sendWeeklyArReport();
-      setArReportMessage(result.message || 'Report queued successfully.');
-    } catch (err: any) {
-      setArReportMessage(err.message || 'Failed to send AR report.');
-    } finally {
-      setArReportSending(false);
-    }
-  };
+  //   setSyncing(true);
+  //   setSyncMessage('');
+  //   try {
+  //     const result = await fuelStationTanksService.manualDailySync();
+  //     setSyncMessage(result.message);
+  //   } catch (err: any) {
+  //     setSyncMessage(err.message || 'Manual sync failed');
+  //   } finally {
+  //     setSyncing(false);
+  //   }
+  // };
+  // const handleSendWeeklyArReport = async () => {
+  //   setArReportSending(true);
+  //   setArReportMessage('');
+  //   try {
+  //     const result = await cashRecService.sendWeeklyArReport();
+  //     setArReportMessage(result.message || 'Report queued successfully.');
+  //   } catch (err: any) {
+  //     setArReportMessage(err.message || 'Failed to send AR report.');
+  //   } finally {
+  //     setArReportSending(false);
+  //   }
+  // };
 
   // Props to apply to the active link for highlighting
   const activeProps = {
@@ -95,8 +95,7 @@ function RouteComponent() {
               Cron Jobs
             </Link>
           )}
-          <div className='mt-4 pt-4 border-t border-gray-300 border-dashed w-full flex flex-col items-start'>
-            {/* NEW MANUAL SYNC BUTTON */}
+          {/* <div className='mt-4 pt-4 border-t border-gray-300 border-dashed w-full flex flex-col items-start'>
             <button
               onClick={handleManualSync}
               disabled={syncing}
@@ -120,7 +119,7 @@ function RouteComponent() {
             {arReportMessage && (
               <span className='text-xs text-gray-500 mt-1 pr-2'>{arReportMessage}</span>
             )}
-          </div>
+          </div> */}
         </>
       }
     >
