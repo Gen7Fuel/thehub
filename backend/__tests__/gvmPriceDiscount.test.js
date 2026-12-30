@@ -11,10 +11,9 @@ describe("GVM Unifi price discount", () => {
     },
   );
 
-  it.each(["2026-12-16 23:59:59", "2026-12-17 00:00:00"])(
-    "posts Dyed Diesel at the Hub price for %s",
-    (effectiveAt) => {
-      expect(getGvmPriceDiscount("Dyed Diesel", effectiveAt)).toBe(0);
-    },
-  );
+  it("discounts Dyed Diesel by two cents, with no discount before December 17", () => {
+    expect(getGvmPriceDiscount("Dyed Diesel", "2026-12-16 23:59:59")).toBe(0);
+    expect(getGvmPriceDiscount("Dyed Diesel", "2026-12-17 00:00:00")).toBe(0.02);
+    expect(getGvmPriceDiscount("Dyed Diesel", "2026-12-30 12:00:00")).toBe(0.02);
+  });
 });
