@@ -344,7 +344,7 @@ export async function executeRetailPriceUpdate({
           </h2>
 
           <p style="font-size: 14px; color: #334155;">
-            The pricing change you pushed to <strong>${targetStationName}</strong> remains unverified.
+            The pricing change pushed to <strong>${targetStationName}</strong> remains unverified.
             The store has not uploaded any Bulloch or InfoNet register images to the Hub to complete the fuel price update workflow.
           </p>
 
@@ -367,7 +367,7 @@ export async function executeRetailPriceUpdate({
 
           <div style="border-top: 1px solid #e2e8f0; padding-top: 14px; margin-top: 20px;">
             <span style="font-size: 11px; color: #94a3b8; font-style: italic;">
-              Automated pricing supervisor log — Gen 7 Fuel Hub Operational Pipeline.
+              Automated pricing operational log — Gen 7 Fuel Hub Operational Pipeline.
             </span>
           </div>
         </div>
@@ -392,8 +392,8 @@ export async function executeRetailPriceUpdate({
       {
         locationId,
         stationName: targetStationName,
-        toEmail: userEmail || "Mandy@gen7fuel.com",
-        ccEmails: ["kellie@gen7fuel.com", "daksh@gen7fuel.com"],
+        toEmail: storeEmail, 
+        ccEmails: ["Mandy@gen7fuel.com", ...uniqueBaseCCEmails],
         // ccEmails: ["daksh@gen7fuel.com"],
         subject: `Alert: Price Verification Overdue - ${targetStationName}`,
         html: adminEscalationHtml,
