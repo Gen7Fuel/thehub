@@ -627,7 +627,7 @@ function RouteComponent() {
 
         // 2. Build the CC list
         // We combine your hardcoded team emails + the uploader + the specific site managers
-        const baseCC = ["grayson@gen7fuel.com", userEmail, "daksh@gen7fuel.com"];
+        const baseCC = ["grayson@gen7fuel.com", userEmail, "daksh@gen7fuel.com", "alan@gen7fuel.com"];
 
         // Use a Set to ensure we don't send duplicate notifications if a manager 
         // is already in the baseCC list (like if Grayson or Daksh is listed as a manager)
@@ -670,7 +670,7 @@ function RouteComponent() {
 
     try {
       // 1. Prepare the base CC list
-      let ccList = ['grayson@gen7fuel.com', 'daksh@gen7fuel.com'];
+      let ccList = ['grayson@gen7fuel.com', 'daksh@gen7fuel.com', 'alan@gen7fuel.com'];
 
       // 2. Logic for System-Generated Orders (Department Email)
       // Check if the order was sent to the department email
