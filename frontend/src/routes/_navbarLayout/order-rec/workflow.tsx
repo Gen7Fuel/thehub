@@ -654,12 +654,6 @@ function RouteComponent() {
                       vendor.location === store.stationName && vendor.category === selectedCategory
                     );
                 })
-                .filter(
-                  store =>
-                    store.stationName !== "Sarnia"
-                  // &&
-                  // store.stationName !== "Jocko Point"
-                )
                 .map(store => (
                   <tr key={store._id}>
                     {/* Store name column */}
