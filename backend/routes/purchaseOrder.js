@@ -468,7 +468,7 @@ router.get("/", async (req, res) => {
 
   try {
     const orders = await Transaction.find(filter)
-      .select('fleetCardNumber noFleetCard driverName customerName vehicleMakeModel licensePlate productCode quantity amount signature date dateStr receipt poNumber requestReceipt')
+      .select('fleetCardNumber noFleetCard driverName customerName vehicleMakeModel licensePlate productCode quantity amount signature date dateStr receipt poNumber requestReceipt stationName purchaseType')
       .sort({ date: -1, _id: -1 });
 
     const fleetCardNumbers = orders
