@@ -88,7 +88,14 @@ jobs:
           tag="$SOURCE_COMMIT-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker tag hub-frontend-azure:local "$image:$tag"
           docker push "$image:$tag"
-          digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}')
+          # The registry can answer "not found" for a short while after a push.
+          digest=
+          for attempt in 1 2 3 4 5 6 7 8; do
+            digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{.Manifest.Digest}}') && break
+            digest=
+            echo "Registry does not serve the image yet (attempt $attempt of 8)." >&2
+            sleep $((attempt * 10))
+          done
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           printf 'image=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
           printf 'Use this image for `HUB_FRONTEND_IMAGE`:\n\n`%s@%s`\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
